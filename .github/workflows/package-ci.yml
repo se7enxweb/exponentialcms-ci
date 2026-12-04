@@ -19,7 +19,7 @@ on:
       license:
         description: 'The SPDX license expression package.json must carry'
         type: string
-        default: 'GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT'
+        default: '(GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT)'
 
 permissions:
   contents: read
