@@ -7,7 +7,7 @@ package keeps its own repository, releases and docs; this repository holds what 
 
 | Workflow | What |
 |---|---|
-| [`package-ci.yml`](.github/workflows/package-ci.yml) | reusable: the checks of one package on Node 20, 22 and 24. Each step (lint, generate:check, typecheck, test, test:install, build, check:cjs, docs:check, examples) runs when the package has that npm script; then the license (a valid SPDX expression, the expected one, a license file in the package) and `npm pack --dry-run` |
+| [`package-ci.yml`](.github/workflows/package-ci.yml) | reusable: the checks of one package on Node 20, 22 and 24. Each step (lint, generate:check, typecheck, test, test:install, build, check:cjs, contract:check, docs:check, examples) runs when the package has that npm script; then the license (a valid SPDX expression, the expected one, a license file in the package) and `npm pack --dry-run` |
 | [`pins.yml`](.github/workflows/pins.yml) | reusable: moves the internal pins (`github:se7enxweb/<repo>#<commit>`) of a package to the head of main, refreshes the lockfile and proposes it on a branch `deps/exponentialcms-pins-<hash>` (a pull request, or an issue with the compare link where Actions may not open pull requests), then starts the package's CI there |
 | [`sync.yml`](.github/workflows/sync.yml) | daily: packs every package others depend on from main, installs each dependent package from its own lockfile with those packs in place of its pins and type-checks it, regenerates `@exponentialcms/api` with the generator from main, and type-checks generated content types against `@exponentialcms/datatypes` from main. A failure opens (or updates) an issue labelled `sync-drift` here; it is closed when everything fits again |
 

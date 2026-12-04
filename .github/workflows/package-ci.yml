@@ -57,6 +57,9 @@ jobs:
         run: npm run build
       - if: contains(fromJSON(steps.scripts.outputs.names), 'check:cjs')
         run: npm run check:cjs
+      - name: The generated contract types match their source
+        if: contains(fromJSON(steps.scripts.outputs.names), 'contract:check')
+        run: npm run contract:check
       - if: contains(fromJSON(steps.scripts.outputs.names), 'docs:check')
         run: npm run docs:check
       - if: contains(fromJSON(steps.scripts.outputs.names), 'examples')
