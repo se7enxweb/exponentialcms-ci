@@ -18,8 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # SC2016: the inline Node.js scripts are single-quoted on purpose (their ${...} is JavaScript, not shell)
       - name: The workflows (actionlint)
-        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color -ignore 'SC2016'
       - name: The scripts parse
         run: for f in scripts/*.mjs; do node --check "$f"; done
       - name: repos.json lists every package once
