@@ -1,0 +1,26 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: actionlint, scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The workflows (actionlint)
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+      - name: The scripts parse
+        run: for f in scripts/*.mjs; do node --check "$f"; done
+      - name: repos.json lists every package once
+        run: node -e 'const { repos } = require("./repos.json"); if (new Set(repos).size !== repos.length || repos.length === 0) process.exit(1); console.log(repos.length + " packages")'

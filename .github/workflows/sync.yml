@@ -1,0 +1,270 @@
+name: Cross-repo sync
+
+# Installs the @exponentialcms packages from their main branches together and checks that they still fit:
+#   1. pack: every package others depend on is built and packed from main;
+#   2. typecheck: every package with internal dependencies is installed from its own lockfile, its internal
+#      dependencies are replaced with the packs from main, and it is type-checked (client <-> react, next, vue, ...);
+#   3. schema: @exponentialcms/api regenerates from its reference document with the code generator from main and
+#      must match what is committed; the generator from main writes the types of a content class schema (the live
+#      site's when the EXPONENTIAL_LIVE_URL secret is set, else the generator's fixture) and they type-check against
+#      @exponentialcms/datatypes from main.
+# When a check fails it opens an issue labelled sync-drift here (or comments on the open one), and closes that issue
+# when everything fits again. The lag of each internal pin behind main is listed too.
+
+on:
+  schedule:
+    - cron: '7 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - repos.json
+      - scripts/sync-*.mjs
+      - .github/workflows/sync.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      providers: ${{ steps.plan.outputs.providers }}
+      dependents: ${{ steps.plan.outputs.dependents }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: plan
+        run: node scripts/sync-plan.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: plan/
+
+  pack:
+    name: pack ${{ matrix.repo }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJSON(needs.plan.outputs.providers) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/${{ matrix.repo }}
+          ref: main
+          path: pkg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and pack from main
+        id: pack
+        working-directory: pkg
+        run: |
+          set -o pipefail
+          mkdir -p ../packs
+          npm ci --no-audit --no-fund 2>&1 | tail -20
+          npm pack --pack-destination ../packs 2>&1 | tail -5
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: pack-${{ matrix.repo }}
+          path: packs/*.tgz
+      - name: Result
+        if: always()
+        env:
+          OK: ${{ steps.pack.outcome == 'success' }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          mkdir -p results
+          node -e 'process.stdout.write(JSON.stringify({ kind: "pack", repo: process.env.REPO, ok: process.env.OK === "true", detail: process.env.OK === "true" ? "" : "npm ci or npm pack failed" }))' > "results/pack-$REPO.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-pack-${{ matrix.repo }}
+          path: results/
+
+  typecheck:
+    name: typecheck ${{ matrix.repo }}
+    needs: [plan, pack]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJSON(needs.plan.outputs.dependents) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/${{ matrix.repo }}
+          ref: main
+          path: pkg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: packs
+          merge-multiple: true
+      - name: Install, take the internal dependencies from main, type-check
+        id: check
+        working-directory: pkg
+        run: |
+          set -o pipefail
+          npm ci --no-audit --no-fund 2>&1 | tail -20
+          node ../ci/scripts/sync-swap.mjs . ../packs
+          npm run typecheck 2>&1 | tee ../typecheck.log
+      - name: Result
+        if: always()
+        env:
+          OK: ${{ steps.check.outcome == 'success' }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          mkdir -p results
+          node -e '
+            const fs = require("node:fs");
+            const ok = process.env.OK === "true";
+            const log = fs.existsSync("typecheck.log") ? fs.readFileSync("typecheck.log", "utf8") : "";
+            const first = log.split("\n").find((l) => /error TS\d+/.test(l)) ?? "install or swap failed (see the run)";
+            process.stdout.write(JSON.stringify({ kind: "typecheck", repo: process.env.REPO, ok, detail: ok ? "" : first.trim().slice(0, 300) }));
+          ' > "results/typecheck-$REPO.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-typecheck-${{ matrix.repo }}
+          path: results/
+
+  schema:
+    name: generated schema
+    needs: [plan, pack]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/exponentialcms-api
+          ref: main
+          path: api
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/exponentialcms-codegen
+          ref: main
+          path: codegen
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: packs
+          merge-multiple: true
+      - name: '@exponentialcms/api matches its reference document (generator from main)'
+        id: api
+        working-directory: api
+        run: |
+          set -o pipefail
+          npm ci --no-audit --no-fund 2>&1 | tail -20
+          node ../ci/scripts/sync-swap.mjs . ../packs
+          npm run generate:check 2>&1 | tee ../api.log
+      - name: Generated content types type-check against @exponentialcms/datatypes from main
+        id: types
+        if: always()
+        env:
+          EXPONENTIAL_LIVE_URL: ${{ secrets.EXPONENTIAL_LIVE_URL }}
+          EXPONENTIAL_API_KEY: ${{ secrets.EXPONENTIAL_LIVE_KEY }}
+        run: |
+          set -o pipefail
+          mkdir gen && cd gen
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund typescript@5 ../packs/exponentialcms-codegen-*.tgz ../packs/exponentialcms-datatypes-*.tgz 2>&1 | tail -5
+          if [ -n "$EXPONENTIAL_LIVE_URL" ]; then
+            echo 'Schema: the live site'
+            npx exponential-codegen --url "$EXPONENTIAL_LIVE_URL" --siteaccess site --api-key-env EXPONENTIAL_API_KEY --out exponential.ts
+          else
+            echo "Schema: the generator's fixture"
+            npx exponential-codegen --input ../codegen/test/fixtures/summary.json --out exponential.ts
+          fi
+          npx tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck false exponential.ts 2>&1 | tee ../types.log
+      - name: Result
+        if: always()
+        env:
+          API: ${{ steps.api.outcome == 'success' }}
+          TYPES: ${{ steps.types.outcome == 'success' }}
+        run: |
+          mkdir -p results
+          node -e '
+            const fs = require("node:fs");
+            const first = (f, fallback) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").find((l) => /error|differs|changed/i.test(l)) : undefined) ?? fallback;
+            const api = process.env.API === "true", types = process.env.TYPES === "true";
+            fs.writeFileSync("results/schema-exponentialcms-api.json", JSON.stringify({ kind: "schema", repo: "exponentialcms-api", ok: api, detail: api ? "" : first("api.log", "generate:check failed").trim().slice(0, 300) }));
+            fs.writeFileSync("results/schema-exponentialcms-codegen.json", JSON.stringify({ kind: "schema", repo: "exponentialcms-codegen", ok: types, detail: types ? "" : first("types.log", "the generated types do not type-check").trim().slice(0, 300) }));
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-schema
+          path: results/
+
+  report:
+    name: report
+    needs: [plan, pack, typecheck, schema]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+      - id: report
+        run: |
+          node scripts/sync-report.mjs
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Open, update or close the drift issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRIFT: ${{ steps.report.outputs.drift }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh label create sync-drift --repo "$REPO" --color d93f0b --description 'The packages on main drift from each other' 2> /dev/null || true
+          number=$(gh issue list --repo "$REPO" --state open --label sync-drift --json number --jq '.[0].number // empty')
+          if [ "$DRIFT" = 'true' ]; then
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$REPO" --body-file report.md
+            else
+              gh issue create --repo "$REPO" --label sync-drift --title 'The @exponentialcms packages on main drift from each other' --body-file report.md
+            fi
+            echo '::error::the packages on main drift from each other (see the report)'
+            exit 1
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --repo "$REPO" --comment "$(printf 'Everything fits again.\n\n'; cat report.md)"
+          fi

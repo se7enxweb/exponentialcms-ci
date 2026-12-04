@@ -1,0 +1,88 @@
+name: Package CI
+
+# The one CI of every @exponentialcms package. A package's .github/workflows/ci.yml calls it:
+#
+#   jobs:
+#     check:
+#       uses: se7enxweb/exponentialcms-ci/.github/workflows/package-ci.yml@main
+#
+# Each step runs when the package has the npm script of that name, so one workflow fits every package and the checks
+# stay the same everywhere. Jobs that only one package has (contract tests, end to end) stay in that package's ci.yml.
+
+on:
+  workflow_call:
+    inputs:
+      node-versions:
+        description: 'The Node.js versions to test on, as a JSON array'
+        type: string
+        default: '[20, 22, 24]'
+      license:
+        description: 'The SPDX license expression package.json must carry'
+        type: string
+        default: 'GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: lint, typecheck, test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ${{ fromJSON(inputs.node-versions) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: The package's scripts
+        id: scripts
+        run: echo "names=$(node -p 'JSON.stringify(Object.keys(require("./package.json").scripts ?? {}))')" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'lint')
+        run: npm run lint
+      - name: The generated code matches its source
+        if: contains(fromJSON(steps.scripts.outputs.names), 'generate:check')
+        run: npm run generate:check
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'typecheck')
+        run: npm run typecheck
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'test')
+        run: npm test
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'test:install')
+        run: npm run test:install
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'build')
+        run: npm run build
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'check:cjs')
+        run: npm run check:cjs
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'docs:check')
+        run: npm run docs:check
+      - if: contains(fromJSON(steps.scripts.outputs.names), 'examples')
+        run: npm run examples
+      - name: The license (SPDX expression, license file in the package)
+        env:
+          EXPECTED_LICENSE: ${{ inputs.license }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/spdx" --no-save --no-audit --no-fund spdx-expression-parse@4.0.0 > /dev/null
+          SPDX_PARSE="$RUNNER_TEMP/spdx/node_modules/spdx-expression-parse" node --input-type=module -e '
+            import { createRequire } from "node:module";
+            import { readFileSync } from "node:fs";
+            const require = createRequire(import.meta.url);
+            const parse = require(process.env.SPDX_PARSE);
+            const { name, license } = JSON.parse(readFileSync("package.json", "utf8"));
+            parse(license);
+            if (license !== process.env.EXPECTED_LICENSE) {
+              console.error(`::error::${name}: license is "${license}", expected "${process.env.EXPECTED_LICENSE}"`);
+              process.exit(1);
+            }
+            console.log(`${name}: ${license} (a valid SPDX expression)`);
+          '
+          npm pack --dry-run --json --ignore-scripts | node -e '
+            const files = JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path);
+            const licenses = files.filter((f) => /^licen[cs]e/i.test(f));
+            if (licenses.length === 0) { console.error("::error::the package has no license file"); process.exit(1); }
+            console.log("license files in the package: " + licenses.join(", "));
+          '
+      - run: npm pack --dry-run

@@ -1,0 +1,96 @@
+name: Internal pins
+
+# Renovate-style updates of the internal dependencies: moves every @exponentialcms/* pin
+# (github:se7enxweb/<repo>#<commit>) of the calling package to the head of that repository's main branch, refreshes
+# package-lock.json, pushes the change to a branch deps/exponentialcms-pins-<hash> and proposes it as a pull request.
+# Where the repository does not let GitHub Actions open pull requests, it opens (or comments on) an issue with the
+# compare link instead. Either way it then starts the package's CI on that branch.
+#
+# A package's .github/workflows/pins.yml calls it:
+#
+#   on:
+#     schedule:
+#       - cron: '41 6 * * 1'
+#     workflow_dispatch:
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#     issues: write
+#     actions: write
+#   jobs:
+#     pins:
+#       uses: se7enxweb/exponentialcms-ci/.github/workflows/pins.yml@main
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  pins:
+    name: move the internal pins to main
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/exponentialcms-ci
+          path: .exponentialcms-ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Move the pins
+        id: pins
+        run: node .exponentialcms-ci/scripts/update-pins.mjs . | tee "$RUNNER_TEMP/pins.md"
+      - name: Is the change already proposed?
+        id: known
+        if: steps.pins.outputs.changed == 'true'
+        env:
+          BRANCH: ${{ steps.pins.outputs.branch }}
+        run: |
+          if git ls-remote --exit-code origin "refs/heads/$BRANCH" > /dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "The branch $BRANCH already carries these pins."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Commit and push the branch
+        if: steps.pins.outputs.changed == 'true' && steps.known.outputs.exists == 'false'
+        env:
+          BRANCH: ${{ steps.pins.outputs.branch }}
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898299+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add package.json package-lock.json
+          git commit -m 'Updated: The internal @exponentialcms dependencies are pinned to the head of their main branch'
+          git push origin "$BRANCH"
+      - name: Propose it
+        if: steps.pins.outputs.changed == 'true' && steps.known.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.pins.outputs.branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          title='Updated: The internal @exponentialcms dependencies are pinned to the head of their main branch'
+          { echo 'The internal pins moved to the head of main:'; echo; cat "$RUNNER_TEMP/pins.md"; echo; echo 'Opened by the shared pin update (se7enxweb/exponentialcms-ci).'; } > "$RUNNER_TEMP/body.md"
+          if gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"; then
+            echo 'Pull request opened.'
+          else
+            echo "GitHub Actions may not open pull requests here: reporting the branch in an issue instead."
+            { echo; echo "Branch: [$BRANCH](https://github.com/$REPO/compare/main...$BRANCH?expand=1)"; } >> "$RUNNER_TEMP/body.md"
+            issue_title='The internal @exponentialcms pins are behind main'
+            number=$(gh issue list --repo "$REPO" --state open --search "\"$issue_title\" in:title" --json number --jq '.[0].number // empty')
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
+            else
+              gh issue create --repo "$REPO" --title "$issue_title" --body-file "$RUNNER_TEMP/body.md"
+            fi
+          fi
+          gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH" || echo "::warning::could not start CI on $BRANCH"
