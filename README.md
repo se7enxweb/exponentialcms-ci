@@ -57,5 +57,6 @@ A new package goes into [`repos.json`](repos.json) so the sync check covers it.
 ## License
 
 Available under the GNU General Public License v2.0 or later, the GNU Lesser General Public License v2.1
-or later, or the MIT License, at your choice: `GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT`.
-Copyright (c) 2026 7x (se7enx.com); Copyright (C) Exponential Foundation and 7x. See [LICENSE](LICENSE) for the three texts.
+or later, or the MIT License, at your choice: `(GPL-2.0-or-later OR LGPL-2.1-or-later OR MIT)`.
+Copyright (c) 2026 7x (se7enx.com); Copyright (C) Exponential Foundation and 7x. See [LICENSE](LICENSE), [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later),
+[LICENSE-LGPL-2.1-or-later](LICENSE-LGPL-2.1-or-later) and [LICENSE-MIT](LICENSE-MIT).
