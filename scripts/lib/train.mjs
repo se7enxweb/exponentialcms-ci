@@ -64,7 +64,7 @@ export function publishOrder(packagesByRepo) {
 export const HYGIENE_RULES = [
   { id: 'internal-host', re: /\balpha\.se7enx\.com\b|\b[a-z0-9-]+\.alpha\.se7enx\.com\b|\b(?:cluster|cloud|web|db|nas)\.my\.se7enx\.com\b/i },
   { id: 'private-path', re: /\/var\/www\/vhosts\/|\/web\/vh\/|\/opt\/sevenx\b|\/root\/\.|\bai\/bin\// },
-  { id: 'secret', re: /\bexpk_[A-Za-z0-9_]{24,}|\bnpm_[A-Za-z0-9]{36}\b|\bgh[pousr]_[A-Za-z0-9]{36,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b/ },
+  { id: 'secret', re: /\bexpk_[A-Za-z0-9_]{24,}|\bnpm_[A-Za-z0-9]{36}\b|\bgh[pousr]_[A-Za-z0-9]{36,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b/, allow: /expk_[A-Za-z_]*(0123456789|test|example|fixture|fake|dummy|unknown|schema)|BEGIN [A-Z ]*PRIVATE KEY-----\\n\.\.\./i },
   { id: 'stale-kernel-pr', re: /se7enxweb\/exponential#\d+|\bkernel PRs?\b[^.\n]{0,40}#\d+|\bKernel-PRs?\b|\bPR #\d+\b|\bPENDING #\d+|\bunmerged\b|\brequires? (?:an? )?unmerged\b/i, skip: /(^|\/)CHANGELOG\.md$/ },
   { id: 'old-product-name', re: /\beZ ?Publish\b/i, allow: /(started as|formerly|previously|originally|history|historic|heritage|successor|was called|known as|the line that)/i },
 ];

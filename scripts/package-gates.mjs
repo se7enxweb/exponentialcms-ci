@@ -49,7 +49,8 @@ const isLibrary = pkg.exports !== undefined || pkg.main !== undefined;
   if (!isLibrary && !pkg.bin) fail(g, 'neither exports nor bin');
   if (isLibrary && pkg.exports === undefined) fail(g, 'exports is missing');
   if (isLibrary && pkg.sideEffects === undefined) fail(g, 'sideEffects is missing');
-  if (pkg.type !== 'module') fail(g, `type is "${pkg.type}", expected "module"`);
+  // module everywhere; commonjs only where a framework loads a CommonJS file by name (gatsby-node.js), with ESM in exports
+  if (pkg.type !== 'module' && !(pkg.type === 'commonjs' && JSON.stringify(pkg.exports ?? {}).includes('"import"'))) fail(g, `type is "${pkg.type}", expected "module"`);
   const repoUrl = `git+https://github.com/${OWNER}/${repo}.git`;
   if (pkg.repository?.url !== repoUrl || pkg.repository?.type !== 'git') fail(g, `repository is not { type: git, url: ${repoUrl} }`);
   if (pkg.homepage !== `https://github.com/${OWNER}/${repo}#readme`) fail(g, `homepage is not https://github.com/${OWNER}/${repo}#readme`);
