@@ -65,3 +65,31 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/release-publish.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-packs
+          path: work-dry-run/.packs/*.tgz
+          if-no-files-found: ignore
+
+  registry-e2e:
+    # The packs above as a user gets them: published to a local Verdaccio, then create-exponentialcms scaffolds React,
+    # Vue, Next.js, Nuxt, SvelteKit and Astro with --sdk-source npm from it, and builds and runs each against the
+    # public demo site (reads only). Nothing leaves the runner.
+    name: starters from the release packs (local registry, live site)
+    needs: publish-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: ${{ !inputs.strict }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-packs
+          path: packs
+      - run: bash scripts/registry-e2e.sh packs
+        env:
+          EXPONENTIAL_LIVE_URL: https://demo.exponential.earth
