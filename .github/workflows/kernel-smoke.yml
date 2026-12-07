@@ -121,7 +121,7 @@ jobs:
             case "$RUNTIME" in
               node) (cd "$dir" && node ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
               bun) (cd "$dir" && bun ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
-              deno) (cd "$dir" && deno run -A ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
+              deno) (cd "$dir" && deno run -A --node-modules-dir=manual ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
             esac || failed="$failed $(basename "$dir")"
             echo "::endgroup::"
           done

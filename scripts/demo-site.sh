@@ -32,6 +32,10 @@ docker exec "$name" php bin/php/ezcache.php --clear-tag=ini >&2 || true
 # Images built before the kernel's container fix (CGIPassAuth) keep the Authorization header from PHP, so API keys
 # would arrive as anonymous requests: switch it on here (a no-op for a newer image).
 docker exec -u 0 "$name" sh -c 'f=$(readlink -f /etc/apache2/sites-enabled/exponential.conf 2>/dev/null) && [ -f "$f" ] && { grep -q CGIPassAuth "$f" || { sed -i "s|^\( *\)AllowOverride None|&\n\1CGIPassAuth On|" "$f" && apachectl -k graceful; }; }' >&2 || true
+# Event streams (/api/graphql/subscribe): Apache's mod_proxy_fcgi buffers what PHP-FPM sends unless the worker has
+# flushpackets=on, so a stream's first event never reached the client. Switch it on for the vhost's FastCGI worker and
+# keep mod_deflate off the stream (a no-op for an image that does it already).
+docker exec -u 0 "$name" sh -c 'f=$(readlink -f /etc/apache2/sites-enabled/exponential.conf 2>/dev/null) && [ -f "$f" ] && w=$(grep -o "fcgi://[^\" ]*" "$f" | head -1) && [ -n "$w" ] && [ ! -f /etc/apache2/conf-enabled/exp-stream-flush.conf ] && printf "<Proxy \"%s\">\n  ProxySet flushpackets=on\n</Proxy>\nSetEnvIf Request_URI \"/subscribe\$\" no-gzip=1\n" "$w" > /etc/apache2/conf-enabled/exp-stream-flush.conf && apachectl configtest && apachectl -k graceful' >&2 || echo "WARN: could not switch flushpackets on; event streams may be buffered" >&2
 out=$(docker exec "$name" php bin/php/console exp:graphql:enable --key-for=admin --key-name=contract-tests --apply 2>&1) || { printf "%s\n" "$out" | sed -E "s/expk_[A-Za-z0-9_]+/expk_***/g" >&2; echo "FAIL: exp:graphql:enable" >&2; exit 1; }
 # the key in full: the output also names it by its first characters (expk_ab12…), so the longest match is the key
 key=$(printf '%s\n' "$out" | grep -o 'expk_[A-Za-z0-9_]*' | awk '{ print length($0), $0 }' | sort -rn | head -1 | cut -d' ' -f2 || true)
