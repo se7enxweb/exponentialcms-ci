@@ -6,14 +6,16 @@
 //   1. npm ci (the lockfile as committed), then the internal packages are swapped for the packs this run already made
 //      of the packages before it, so every package is built and checked against the train it will be released with;
 //   2. the release edits: version = the train's (release.json), every internal range = ^<train>, devDependencies
-//      from GitHub -> ^<train>, CHANGELOG "## Unreleased" -> "## <train> (<date>)";
+//      from GitHub -> ^<train>, CHANGELOG "## Unreleased" -> "## <train> (<date>)", the README's "Not on npm yet"
+//      note removed;
 //   3. npm run build, the release gates (package-gates.mjs --pack --release: metadata, license, docs, hygiene, pack,
 //      publint, attw), npm pack into the packs directory, npm publish --dry-run.
 //
 // RELEASE (--release, and EXP_RELEASE_CONFIRM=<train version> in the environment; the owner's step) does, per package:
 //   1. + 2. as above on the clone, then npm install --package-lock-only (the internal packages now resolve from the
 //      registry, where this run published them a moment ago);
-//   3. commit "Updated: Version <train>, the first npm release" (package.json, package-lock.json, CHANGELOG.md),
+//   3. commit "Updated: Version <train>, the first npm release" (package.json, package-lock.json, CHANGELOG.md,
+//      README.md),
 //      push to main, wait until CI on that commit is green;
 //   4. tag v<train> on that commit, push the tag, wait until the Release workflow (release.yml) is green: it runs
 //      the gates again and npm publish --provenance;
@@ -80,6 +82,13 @@ function applyReleaseEdits(dir) {
     }
   }
   writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n');
+  // the README's pre-release note ("Not on npm yet ...", one paragraph under ## Install) is true no more
+  const readme = join(dir, 'README.md');
+  if (existsSync(readme)) {
+    const text = readFileSync(readme, 'utf8');
+    const next = text.replace(/^(?:> )?Not on npm yet\b[^\n]*(?:\n(?!\n)[^\n]*)*\n\n?/m, '');
+    if (next !== text) writeFileSync(readme, next);
+  }
   const changelog = join(dir, 'CHANGELOG.md');
   if (existsSync(changelog)) {
     const text = readFileSync(changelog, 'utf8');
@@ -124,7 +133,7 @@ for (const repo of order) {
       sh('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], dir);
       sh('npm', ['ci', '--no-audit', '--no-fund'], dir, { quiet: true });
       sh(process.execPath, [join(here, 'package-gates.mjs'), dir, '--pack', '--release'], dir);
-      const files = ['package.json', 'package-lock.json', 'CHANGELOG.md'].filter((f) => existsSync(join(dir, f)));
+      const files = ['package.json', 'package-lock.json', 'CHANGELOG.md', 'README.md'].filter((f) => existsSync(join(dir, f)));
       if (sh('git', ['status', '--porcelain', '--', ...files], dir, { quiet: true }).trim()) {
         sh('git', ['add', '--', ...files], dir);
         sh('git', ['commit', '--quiet', '-m', `Updated: Version ${t.version}, the first npm release`, '-m', `Every internal dependency is ^${t.version} from the npm registry; v1.0.0 stays a GitHub tag only.`], dir);

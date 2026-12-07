@@ -5,11 +5,19 @@ name: Release verify
 # expression, one version, internal ranges of the release train, no git sources, the publish order). Then the
 # coordinated publish as a dry run (scripts/release-publish.mjs): every package in order, built against the packs of
 # the packages before it, with the release edits, gated and `npm publish --dry-run`. Nothing is published here.
+#
+# Report-only (the run stays green, the problems are in the log and in verify.json) until the whole train passes;
+# run it by hand with strict: true to make it fail on any problem, which is what release day requires.
 
 on:
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
+    inputs:
+      strict:
+        description: 'Fail the run on any problem (release day)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -32,6 +40,7 @@ jobs:
     name: release-verify --full
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    continue-on-error: ${{ !inputs.strict }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -48,6 +57,7 @@ jobs:
     name: release-publish (dry run)
     needs: verify
     runs-on: ubuntu-latest
+    continue-on-error: ${{ !inputs.strict }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4

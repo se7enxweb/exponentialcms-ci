@@ -225,12 +225,14 @@ if (withPack) {
     else pass('publint', 'clean (strict)');
     const cjs = JSON.stringify(pkg.exports ?? {}).includes('"require"');
     const attwArgs = ['-y', ATTW, tarball, '--format', 'ascii'];
-    if (!cjs) attwArgs.push('--profile', 'esm-only');
+    // node10 resolution (TypeScript's moduleResolution "node", deprecated since TypeScript 6) cannot see subpath
+    // exports at all, so it is not checked: CJS packages are checked for node16 (CJS and ESM) and bundler.
+    attwArgs.push('--profile', cjs ? 'node16' : 'esm-only');
     if (!isLibrary) attwArgs.push('--entrypoints', '.');
     const at = spawnSync('npx', attwArgs, { encoding: 'utf8' });
     const atOut = `${at.stdout}\n${at.stderr}`;
     if (at.status !== 0) fail('attw', atOut.trim().split('\n').filter((l) => /❌|problem|error|Resolution|Masquerad|Missing|Unexpected/i.test(l)).slice(0, 10).join(' | ') || `exit ${at.status}`);
-    else pass('attw', cjs ? 'clean (node10, node16 CJS+ESM, bundler)' : 'clean (ESM only)');
+    else pass('attw', cjs ? 'clean (node16 CJS+ESM, bundler)' : 'clean (ESM only)');
   }
 }
 
