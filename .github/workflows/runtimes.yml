@@ -68,7 +68,7 @@ jobs:
           case "$RUNTIME" in
             node) node "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
             bun) bun --version && bun "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
-            deno) deno --version && deno run -A "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
+            deno) deno --version && deno run -A --node-modules-dir=manual "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
             workerd) node "$RUNNER_TEMP/exp-ci/scripts/runtime/workerd.mjs" "$CASES" ;;
             *) echo "::error::unknown runtime $RUNTIME"; exit 2 ;;
           esac

@@ -3,7 +3,7 @@
 //
 //   node     scripts/runtime/main.mjs test/runtime/cases.mjs
 //   bun      scripts/runtime/main.mjs test/runtime/cases.mjs
-//   deno run -A scripts/runtime/main.mjs test/runtime/cases.mjs
+//   deno run -A --node-modules-dir=manual scripts/runtime/main.mjs test/runtime/cases.mjs
 //
 // Environment: EXP_RUNTIME_BASE (the echo server, required); EXP_LIVE_URL, EXP_LIVE_KEY, EXP_LIVE_SITEACCESS (a live
 // Exponential site: the live cases run too). workerd has its own driver (workerd.mjs) around the same harness.
