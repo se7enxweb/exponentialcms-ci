@@ -90,7 +90,8 @@ const isLibrary = pkg.exports !== undefined || pkg.main !== undefined;
     if (root !== null && reuse !== null && root.trim() !== reuse.trim()) fail(g, `LICENSE-${id} and LICENSES/${id}.txt differ`);
   }
   if (read('LICENSE') !== null) fail(g, 'a plain LICENSE file stops GitHub from detecting the three licenses: the explanation belongs in LICENSING.md');
-  for (const stray of readdirSync(dir).filter((f) => /^licen[cs]e/i.test(f) && !LICENSE_IDS.some((id) => f === `LICENSE-${id}`))) {
+  // files only: LICENSES/ is the REUSE directory, LICENSING.md the explanation
+  for (const stray of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && /^licen[cs]e/i.test(e.name) && !LICENSE_IDS.some((id) => e.name === `LICENSE-${id}`)).map((e) => e.name)) {
     fail(g, `${stray}: an unexpected license file in the root`);
   }
   const licensing = read('LICENSING.md');
@@ -130,7 +131,8 @@ const isLibrary = pkg.exports !== undefined || pkg.main !== undefined;
     for (const [name, re] of sections) if (!has(re)) fail(g, `README.md has no "${name}" section (## heading)`);
     if (pkg.name !== 'create-exponentialcms' && !new RegExp(`npm (i|install) ${pkg.name.replace('/', '\\/')}`).test(readme)) fail(g, `README.md does not install with "npm i ${pkg.name}"`);
     if (pkg.name === 'create-exponentialcms' && !/npm (init|create) exponentialcms|npx create-exponentialcms/.test(readme)) fail(g, 'README.md does not show "npm create exponentialcms"');
-    if (/not published (to npm )?yet|not on npm yet/i.test(readme)) fail(g, 'README.md still says the package is not on npm');
+    // true until release day; the release itself refuses it
+    if (release && /not published (to npm )?yet|not on npm yet|not yet on npm/i.test(readme)) fail(g, 'README.md still says the package is not on npm');
     const paragraph = readme.split('\n## ')[0].split('\n').filter((l) => l && !l.startsWith('#') && !l.startsWith('[![') && !l.startsWith('>')).join(' ');
     if (paragraph.length < 120) fail(g, 'README.md has no purpose paragraph before its first section');
     if (!/docs\/api-reference\.md|se7enxweb\.github\.io\//.test(readme)) fail(g, 'README.md does not link the API reference (docs/api-reference.md or the GitHub Pages site)');

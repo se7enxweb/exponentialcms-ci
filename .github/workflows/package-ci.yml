@@ -20,6 +20,10 @@ on:
         description: 'Not used any more: the expression is fixed in scripts/lib/train.mjs (kept so old callers still work)'
         type: string
         default: 'MIT OR LGPL-2.1-or-later OR GPL-2.0-or-later'
+      gates-blocking:
+        description: 'Whether a failing release gate fails the run. Report-only (false) until the package passes every gate; a package sets it to true once it does. A release run is always blocking.'
+        type: boolean
+        default: false
       release:
         description: 'A release run (the tag workflow): the gates also refuse git sources in devDependencies and need the train version'
         type: boolean
@@ -73,6 +77,8 @@ jobs:
   gates:
     name: release gates (metadata, license, docs, hygiene, pack, publint, attw, publish dry run)
     runs-on: ubuntu-latest
+    # report-only until the package passes every gate and its ci.yml sets gates-blocking: true; a release always blocks
+    continue-on-error: ${{ !inputs.gates-blocking && !inputs.release }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
