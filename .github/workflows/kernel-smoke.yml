@@ -1,0 +1,155 @@
+name: Kernel smoke
+
+# The SDK against Exponential main: starts the kernel's container image built nightly from main
+# (ghcr.io/se7enxweb/exponential:edge: the installer's container path on SQLite, the image the kernel's own CI tests),
+# switches its GraphQL API on with an API key (scripts/demo-site.sh), then runs against that live site
+#
+#   - on Node.js: the contract tests (npm run test:contract) of every package that has them;
+#   - on Node.js, Bun and Deno: the live runtime cases (test/runtime/cases.mjs, `live: true`) of every package that
+#     has them, so a kernel change that breaks a client on any runtime shows here, not in a user's app.
+#
+# Daily, on a push here, by hand, and reusable from a package's ci.yml (with that package only):
+#
+#   kernel:
+#     uses: se7enxweb/exponentialcms-ci/.github/workflows/kernel-smoke.yml@main
+#     with:
+#       packages: '["exponentialcms-client"]'
+#
+# A failure on the schedule opens (or updates) an issue labelled kernel-drift here.
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  push:
+    branches: [main]
+    paths:
+      - scripts/demo-site.sh
+      - scripts/runtime/**
+      - .github/workflows/kernel-smoke.yml
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'The kernel image (default: main, built nightly)'
+        default: 'ghcr.io/se7enxweb/exponential:edge'
+  workflow_call:
+    inputs:
+      packages:
+        description: 'The repositories to test, as a JSON array (default: every package with contract tests or live cases)'
+        type: string
+        default: ''
+      image:
+        type: string
+        default: 'ghcr.io/se7enxweb/exponential:edge'
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ inputs.image || 'ghcr.io/se7enxweb/exponential:edge' }}
+  DEFAULT_PACKAGES: >-
+    ["exponentialcms-client", "exponentialcms-query", "exponentialcms-write", "exponentialcms-realtime",
+    "exponentialcms-auth", "exponentialcms-forms", "exponentialcms-commerce", "exponentialcms-edge",
+    "exponentialcms-ai-tools", "exponentialcms-layouts"]
+
+jobs:
+  smoke:
+    name: ${{ matrix.runtime }} against Exponential main
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [node, bun, deno]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/exponentialcms-ci
+          ref: main
+          path: ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - if: matrix.runtime == 'deno'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.x
+      - name: Start Exponential main (SQLite, GraphQL API on, an API key)
+        run: |
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" --format 'image {{index .RepoDigests 0}} created {{.Created}}'
+          bash ci/scripts/demo-site.sh "$IMAGE" >> "$GITHUB_ENV"
+      - name: The packages, from main
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          list="${PACKAGES:-$DEFAULT_PACKAGES}"
+          mkdir -p pkgs
+          for repo in $(node -p "JSON.parse(process.argv[1]).join(' ')" "$list"); do
+            git clone --quiet --depth 1 "https://github.com/se7enxweb/$repo.git" "pkgs/$repo"
+            (cd "pkgs/$repo" && npm ci --no-audit --no-fund > /dev/null && npm run build --if-present > /dev/null)
+          done
+      - name: Contract tests (Node.js)
+        if: matrix.runtime == 'node'
+        run: |
+          failed=""
+          for dir in pkgs/*; do
+            if node -e 'process.exit(require("./" + process.argv[1] + "/package.json").scripts?.["test:contract"] ? 0 : 1)' "$dir"; then
+              echo "::group::$(basename "$dir") test:contract"
+              (cd "$dir" && npm run test:contract) || failed="$failed $(basename "$dir")"
+              echo "::endgroup::"
+            fi
+          done
+          if [ -n "$failed" ]; then echo "::error::contract tests failed:$failed"; exit 1; fi
+      - name: Live runtime cases (${{ matrix.runtime }})
+        env:
+          RUNTIME: ${{ matrix.runtime }}
+        run: |
+          node ci/scripts/runtime/echo-server.mjs --port-file "$RUNNER_TEMP/echo.url" > /dev/null 2>&1 &
+          for _ in $(seq 1 50); do [ -s "$RUNNER_TEMP/echo.url" ] && break; sleep 0.2; done
+          export EXP_RUNTIME_BASE="$(cat "$RUNNER_TEMP/echo.url")"
+          export EXP_LIVE_URL="$EXPONENTIAL_CONTRACT_URL" EXP_LIVE_KEY="${EXPONENTIAL_CONTRACT_KEY:-}" EXP_LIVE_SITEACCESS=site
+          failed=""; ran=0
+          for dir in pkgs/*; do
+            [ -f "$dir/test/runtime/cases.mjs" ] || continue
+            ran=$((ran + 1))
+            echo "::group::$(basename "$dir") on $RUNTIME"
+            case "$RUNTIME" in
+              node) (cd "$dir" && node ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
+              bun) (cd "$dir" && bun ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
+              deno) (cd "$dir" && deno run -A ../../ci/scripts/runtime/main.mjs test/runtime/cases.mjs) ;;
+            esac || failed="$failed $(basename "$dir")"
+            echo "::endgroup::"
+          done
+          echo "$ran packages with runtime cases"
+          if [ -n "$failed" ]; then echo "::error::live runtime cases failed on $RUNTIME:$failed"; exit 1; fi
+      - name: The site's log when something failed
+        if: failure()
+        run: docker logs --tail 200 exp-contract-demo || true
+
+  report:
+    name: drift issue
+    needs: smoke
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.smoke.result }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create kernel-drift --repo "$REPO" --color b60205 --description 'The SDK no longer fits Exponential main' 2> /dev/null || true
+          number=$(gh issue list --repo "$REPO" --state open --label kernel-drift --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = failure ]; then
+            body="The kernel smoke test against Exponential main failed: $RUN"
+            if [ -n "$number" ]; then gh issue comment "$number" --repo "$REPO" --body "$body"; else gh issue create --repo "$REPO" --label kernel-drift --title 'The SDK no longer fits Exponential main' --body "$body"; fi
+            exit 1
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --repo "$REPO" --comment "Green again: $RUN"
+          fi

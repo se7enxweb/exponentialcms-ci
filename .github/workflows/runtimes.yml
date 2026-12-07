@@ -1,0 +1,74 @@
+name: Runtimes
+
+# Reusable: runs a package's runtime cases (test/runtime/cases.mjs) in Node.js, Bun, Deno 2 and workerd (Cloudflare
+# Workers, through Miniflare) against the echo server of scripts/runtime/echo-server.mjs: real HTTP, and each
+# runtime's own fetch, FormData, File/Blob, AbortSignal and streams. A package's ci.yml calls it:
+#
+#   runtimes:
+#     uses: se7enxweb/exponentialcms-ci/.github/workflows/runtimes.yml@main
+#
+# The README compatibility table of a package may say "Tested in CI: yes" for a runtime only when this runs it.
+
+on:
+  workflow_call:
+    inputs:
+      cases:
+        description: 'The cases file, relative to the package'
+        type: string
+        default: 'test/runtime/cases.mjs'
+      runtimes:
+        description: 'The runtimes, as a JSON array (node, bun, deno, workerd)'
+        type: string
+        default: '["node", "bun", "deno", "workerd"]'
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: ${{ fromJSON(inputs.runtimes) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: se7enxweb/exponentialcms-ci
+          ref: main
+          path: .exp-ci
+      - run: mv .exp-ci "$RUNNER_TEMP/exp-ci"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build --if-present
+      - if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - if: matrix.runtime == 'deno'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.x
+      - name: Start the echo server
+        run: |
+          node "$RUNNER_TEMP/exp-ci/scripts/runtime/echo-server.mjs" --port-file "$RUNNER_TEMP/echo.url" > "$RUNNER_TEMP/echo.log" 2>&1 &
+          for _ in $(seq 1 50); do [ -s "$RUNNER_TEMP/echo.url" ] && break; sleep 0.2; done
+          echo "EXP_RUNTIME_BASE=$(cat "$RUNNER_TEMP/echo.url")" >> "$GITHUB_ENV"
+      - name: The cases in ${{ matrix.runtime }}
+        env:
+          CASES: ${{ inputs.cases }}
+          RUNTIME: ${{ matrix.runtime }}
+        run: |
+          case "$RUNTIME" in
+            node) node "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
+            bun) bun --version && bun "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
+            deno) deno --version && deno run -A "$RUNNER_TEMP/exp-ci/scripts/runtime/main.mjs" "$CASES" ;;
+            workerd) node "$RUNNER_TEMP/exp-ci/scripts/runtime/workerd.mjs" "$CASES" ;;
+            *) echo "::error::unknown runtime $RUNTIME"; exit 2 ;;
+          esac
