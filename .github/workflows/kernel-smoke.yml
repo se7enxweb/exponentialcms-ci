@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: se7enxweb/exponentialcms-ci
-          ref: main
+          ref: ${{ github.repository == 'se7enxweb/exponentialcms-ci' && github.sha || 'main' }}
           path: ci
       - uses: actions/setup-node@v4
         with:
