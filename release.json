@@ -1,0 +1,1 @@
+{ "version": "1.0.1", "note": "The version every @exponentialcms/* package is published at next (the first npm release). v1.0.0 exists as a GitHub tag only and is never published to npm, because the packages changed after it was tagged." }

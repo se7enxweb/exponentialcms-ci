@@ -1,0 +1,57 @@
+name: Release verify
+
+# Every @exponentialcms/* repository in one run (scripts/release-verify.mjs --full): the release gates of each package
+# (metadata, license, docs, hygiene, npm pack contents, publint, attw) and the checks across them (one SPDX
+# expression, one version, internal ranges of the release train, no git sources, the publish order). Then the
+# coordinated publish as a dry run (scripts/release-publish.mjs): every package in order, built against the packs of
+# the packages before it, with the release edits, gated and `npm publish --dry-run`. Nothing is published here.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - release.json
+      - repos.json
+      - scripts/release-*.mjs
+      - scripts/package-gates.mjs
+      - scripts/lib/**
+      - .github/workflows/release-verify.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-verify
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: release-verify --full
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/release-verify.mjs --full --json verify.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verify
+          path: verify.json
+
+  publish-dry-run:
+    name: release-publish (dry run)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/release-publish.mjs
