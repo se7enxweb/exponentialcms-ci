@@ -70,7 +70,9 @@ jobs:
         with:
           name: release-packs
           path: work-dry-run/.packs/*.tgz
-          if-no-files-found: ignore
+          # the packs live in a dot directory, which upload-artifact leaves out unless told
+          include-hidden-files: true
+          if-no-files-found: error
 
   registry-e2e:
     # The packs above as a user gets them: published to a local Verdaccio, then create-exponentialcms scaffolds React,
