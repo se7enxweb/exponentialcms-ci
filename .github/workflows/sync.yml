@@ -6,7 +6,7 @@ name: Cross-repo sync
 #      dependencies are replaced with the packs from main, and it is type-checked (client <-> react, next, vue, ...);
 #   3. schema: @exponentialcms/api regenerates from its reference document with the code generator from main and
 #      must match what is committed; the generator from main writes the types of a content class schema (the live
-#      site's when the EXPONENTIAL_LIVE_URL secret is set, else the generator's fixture) and they type-check against
+#      site's when the secrets EXPONENTIAL_LIVE_URL and EXPONENTIAL_LIVE_KEY are set, as reading the schema needs a key, else the generator's fixture) and they type-check against
 #      @exponentialcms/datatypes from main.
 # When a check fails it opens an issue labelled sync-drift here (or comments on the open one), and closes that issue
 # when everything fits again. The lag of each internal pin behind main is listed too.
@@ -195,7 +195,7 @@ jobs:
           mkdir gen && cd gen
           npm init -y > /dev/null
           npm install --no-audit --no-fund typescript@5 ../packs/exponentialcms-codegen-*.tgz ../packs/exponentialcms-datatypes-*.tgz 2>&1 | tail -5
-          if [ -n "$EXPONENTIAL_LIVE_URL" ]; then
+          if [ -n "$EXPONENTIAL_LIVE_URL" ] && [ -n "$EXPONENTIAL_API_KEY" ]; then
             echo 'Schema: the live site'
             npx exponential-codegen --url "$EXPONENTIAL_LIVE_URL" --siteaccess site --api-key-env EXPONENTIAL_API_KEY --out exponential.ts
           else
