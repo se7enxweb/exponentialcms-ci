@@ -26,25 +26,56 @@
 //   A tag is permanent and a published version can never be replaced: a failure stops the run, and the fix is the
 //   next version, never a moved tag.
 //
+// STAGED (--stage, with EXP_RELEASE_CONFIRM as above and EXP_NPM_TOKEN_FILE = a file holding an npm token that may
+// stage) releases in rounds through npm staged publishing (npm 11.15 or later, Node.js 22.14 or later). A staged
+// version is installable only after a maintainer approves it with 2FA on npmjs.com, so a package is built against the
+// registry only once every internal package it needs is live (lib/stage-rounds.mjs). Each run is one round:
+//   1. the check of --check-approved below (live packages are skipped, staged ones are never staged again);
+//   2. every package whose internal dependencies are all live: release edits, lockfile, build, gates, commit and push
+//      as --release does (a package whose tag v<train> exists already is checked out at that tag, and its commit must
+//      hold the release edits as they are), then CI on every commit of the round, waited for together;
+//   3. tag v<train> (an existing tag is used as it is, never moved), then npm stage publish --access public from that
+//      very checkout, with the token in a temporary npmrc (0600, removed at the end); the stage id goes to
+//      <work>/stage-state.json, the round's report to <work>/stage-round-<n>.txt (and .json);
+//   4. it stops: the owner approves the round on npmjs.com -> Staged Packages; the next run is the next round.
+// Packages staged this way carry no provenance attestation (they are staged from a checkout, not from CI).
+// CHECK (--check-approved, the same environment) changes nothing on npm: it confirms which staged versions are live
+// (npm view name@version), verifies each from the registry (integrity, a clean install imports it), creates the
+// package's GitHub release v<train> when it is missing, and prints what the next round would stage.
+//
 //   node scripts/release-publish.mjs [--work work-release] [--only repo,repo] [--from repo]
 //   EXP_RELEASE_CONFIRM=<train version> node scripts/release-publish.mjs --release [--work <dir>]
+//   EXP_RELEASE_CONFIRM=<train version> EXP_NPM_TOKEN_FILE=<file> node scripts/release-publish.mjs --stage [--work <dir>] [--only repo,repo]
+//   EXP_RELEASE_CONFIRM=<train version> EXP_NPM_TOKEN_FILE=<file> node scripts/release-publish.mjs --check-approved [--work <dir>]
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { OWNER, publishOrder, train } from './lib/train.mjs';
 import { applyReleaseEdits, releaseCommitBody, remoteTags } from './lib/release-edits.mjs';
+import { isPendingStage, parseStageId, planRound, releaseNotes, roundReport } from './lib/stage-rounds.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const release = args.includes('--release');
+const stage = args.includes('--stage');
+const checkApproved = args.includes('--check-approved');
+const changes = release || stage || checkApproved;
 const t = train();
-const work = resolve(opt('--work') ?? (release ? 'work-release' : 'work-dry-run'));
+const work = resolve(opt('--work') ?? (changes ? 'work-release' : 'work-dry-run'));
 const packs = join(work, '.packs');
 const here = new URL('.', import.meta.url).pathname;
 
-if (release && process.env.EXP_RELEASE_CONFIRM !== t.version) {
+if ([release, stage, checkApproved].filter(Boolean).length > 1) {
+  console.error('FAIL: --release, --stage and --check-approved are separate runs');
+  process.exit(2);
+}
+if (changes && process.env.EXP_RELEASE_CONFIRM !== t.version) {
   console.error(`FAIL: a release needs EXP_RELEASE_CONFIRM=${t.version} in the environment (the train version of release.json)`);
+  process.exit(2);
+}
+if ((stage || checkApproved) && !(process.env.EXP_NPM_TOKEN_FILE && existsSync(process.env.EXP_NPM_TOKEN_FILE))) {
+  console.error('FAIL: --stage and --check-approved need EXP_NPM_TOKEN_FILE, a file holding an npm token that may stage');
   process.exit(2);
 }
 
@@ -79,6 +110,219 @@ async function waitForRun(repo, workflow, sha, minutes = Number(process.env.EXP_
   throw new Error(`${workflow} on ${sha.slice(0, 10)} did not finish in ${minutes} minutes`);
 }
 
+/** The commit the remote tag v<train> points at, or '' when there is no such tag. */
+const remoteTagSha = (dir) => sh('git', ['ls-remote', '--tags', 'origin', `refs/tags/v${t.version}^{}`], dir, { quiet: true }).trim().split(/\s+/)[0] || '';
+/**
+ * The clone of a release run: at the tag v<train> when that tag exists (it is permanent, so the release is that
+ * commit), otherwise at main as the remote has it. Returns the tag's commit, or ''.
+ */
+function checkoutForRelease(repo, dir) {
+  if (!existsSync(dir)) sh('git', ['clone', '--quiet', `https://github.com/${OWNER}/${repo}.git`, dir], work);
+  else sh('git', ['-C', dir, 'checkout', '--quiet', '--', '.'], work);
+  sh('git', ['fetch', '--quiet', '--tags', 'origin'], dir);
+  const tagSha = remoteTagSha(dir);
+  if (tagSha) sh('git', ['checkout', '--quiet', '--detach', tagSha], dir);
+  else {
+    sh('git', ['checkout', '--quiet', 'main'], dir);
+    sh('git', ['merge', '--quiet', '--ff-only', 'origin/main'], dir);
+  }
+  return tagSha;
+}
+/**
+ * The release edits, lockfile against the registry, build and gates; a commit pushed to main when the edits change
+ * anything. A checkout at an existing tag must hold the release edits already: a tag is never moved, so a tagged
+ * commit without them can only go on with the next version. Returns the commit to release.
+ */
+function prepareRelease(repo, dir, tags, tagSha) {
+  step(repo, `release edits, lockfile against the registry${tagSha ? ` (at the existing tag v${t.version}, ${tagSha.slice(0, 10)})` : ''}`);
+  applyReleaseEdits(dir, t, { tags });
+  sh('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], dir);
+  sh('npm', ['ci', '--no-audit', '--no-fund'], dir, { quiet: true });
+  runIf(dir, 'docs:api');
+  sh('npm', ['run', 'build', '--if-present'], dir, { quiet: true });
+  sh(process.execPath, [join(here, 'package-gates.mjs'), dir, '--pack', '--release'], dir);
+  const files = ['package.json', 'package-lock.json', 'CHANGELOG.md', 'README.md', 'docs/api-reference.md'].filter((f) => existsSync(join(dir, f)));
+  const changed = sh('git', ['status', '--porcelain', '--', ...files], dir, { quiet: true }).trim();
+  if (changed && tagSha) throw new Error(`v${t.version} exists already on ${tagSha.slice(0, 10)}, and the release edits still change ${changed.split('\n').map((l) => l.slice(3)).join(', ')} there: the release goes on with the next version`);
+  if (changed) {
+    sh('git', ['add', '--', ...files], dir);
+    sh('git', ['commit', '--quiet', '-m', `Updated: Version ${t.version}, the first npm release`, '-m', releaseCommitBody(t, tags)], dir);
+    push(dir, 'HEAD:main');
+  }
+  return sh('git', ['rev-parse', 'HEAD'], dir, { quiet: true }).trim();
+}
+/** Tags that commit v<train> and pushes the tag; a tag that exists already is used as it is, never moved. */
+function tagRelease(dir, name, sha) {
+  const remoteTag = remoteTagSha(dir);
+  if (remoteTag && remoteTag !== sha) throw new Error(`v${t.version} exists already on ${remoteTag.slice(0, 10)}, not on ${sha.slice(0, 10)}: the release goes on with the next version`);
+  if (!remoteTag) {
+    sh('git', ['tag', '-a', `v${t.version}`, '-m', `${name} ${t.version}`, sha], dir);
+    push(dir, `v${t.version}`);
+  }
+}
+
+// ---- --stage and --check-approved: npm staged publishing, in rounds the owner approves on npmjs.com
+const stateFile = join(work, 'stage-state.json');
+function loadState() {
+  const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { version: t.version, packages: {}, rounds: [] };
+  if (state.version !== t.version) throw new Error(`${stateFile} is of train ${state.version}, not ${t.version}`);
+  return state;
+}
+const saveState = (state) => writeFileSync(stateFile, JSON.stringify(state, null, 2) + '\n');
+/**
+ * A temporary npm user config holding the token (directory 0700, file 0600): npm reads it through
+ * npm_config_userconfig, so the token is never on a command line or in an environment variable. Removed on exit.
+ */
+function npmAuthEnv() {
+  const dir = mkdtempSync(join(tmpdir(), 'exp-release-npmrc-'));
+  chmodSync(dir, 0o700);
+  const token = readFileSync(process.env.EXP_NPM_TOKEN_FILE, 'utf8').trim();
+  if (!token) throw new Error('EXP_NPM_TOKEN_FILE is empty');
+  const npmrc = join(dir, 'npmrc');
+  writeFileSync(npmrc, `//registry.npmjs.org/:_authToken=${token}\n`, { mode: 0o600 });
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  process.on('exit', cleanup);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { cleanup(); process.exit(130); });
+  return { ...process.env, npm_config_userconfig: npmrc, NPM_CONFIG_PROVENANCE: 'false' };
+}
+const npmOut = (npmArgs, env, cwd = work) => spawnSync('npm', npmArgs, { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+/** The version is live: npm view answers it (a staged version is not visible before its approval). */
+const isLive = (name) => {
+  const r = npmOut(['view', `${name}@${t.version}`, 'version'], process.env);
+  return r.status === 0 && r.stdout.trim() === t.version;
+};
+/** The staged versions of the account that wait for approval (npm stage list). */
+function pendingStages(env) {
+  const r = npmOut(['stage', 'list', '--json'], env);
+  if (r.status !== 0) throw new Error(`npm stage list failed:\n${(r.stderr || r.stdout).trim().split('\n').slice(-8).join('\n')}`);
+  return JSON.parse(r.stdout || '[]');
+}
+/** Which packages are live and which are staged and wait for approval (the state file, then npm stage list). */
+function registryStatus(state, env) {
+  const live = new Set();
+  const staged = new Set();
+  const items = pendingStages(env);
+  for (const repo of t.repos) {
+    const name = packages[repo].name;
+    if (isLive(name)) live.add(repo);
+    else if (state.packages[repo]?.stageId || items.some((i) => isPendingStage(i, name, t.version))) staged.add(repo);
+  }
+  return { live, staged, items };
+}
+/** A live package: verified from the registry (integrity, a clean install imports it), and its GitHub release. */
+function afterLive(state, repo) {
+  const name = packages[repo].name;
+  const entry = (state.packages[repo] ??= { name });
+  if (entry.githubRelease) return;
+  const integrity = sh('npm', ['view', `${name}@${t.version}`, 'dist.integrity'], work, { quiet: true }).trim();
+  if (!integrity) throw new Error(`${name}@${t.version}: no integrity on the registry`);
+  const probe = mkdtempSync(join(tmpdir(), 'exp-release-probe-'));
+  try {
+    writeFileSync(join(probe, 'package.json'), '{ "private": true, "type": "module" }\n');
+    sh('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `${name}@${t.version}`], probe, { quiet: true });
+    if (packages[repo].exports) sh(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(name)})`], probe, { quiet: true });
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+  entry.integrity = integrity;
+  const tag = `v${t.version}`;
+  const exists = spawnSync('gh', ['release', 'view', tag, '-R', `${OWNER}/${repo}`, '--json', 'url'], { encoding: 'utf8' });
+  if (exists.status === 0) entry.githubRelease = JSON.parse(exists.stdout).url;
+  else {
+    const dir = join(work, repo);
+    if (!existsSync(dir)) sh('git', ['clone', '--quiet', `https://github.com/${OWNER}/${repo}.git`, dir], work);
+    sh('git', ['fetch', '--quiet', '--tags', 'origin'], dir);
+    const changelog = spawnSync('git', ['show', `${tag}:CHANGELOG.md`], { cwd: dir, encoding: 'utf8' }).stdout ?? '';
+    const notes = join(work, `.release-notes-${repo}.md`);
+    writeFileSync(notes, releaseNotes(changelog, t.version, name));
+    entry.githubRelease = sh('gh', ['release', 'create', tag, '-R', `${OWNER}/${repo}`, '--verify-tag', '--title', `${name} ${t.version}`, '--notes-file', notes], work, { quiet: true }).trim();
+    rmSync(notes, { force: true });
+  }
+  saveState(state);
+  step(repo, `live: ${name}@${t.version} ${integrity.slice(0, 20)}... GitHub release ${entry.githubRelease}`);
+}
+/** Stages the package from its checkout at the tagged commit; returns the stage id. */
+function stagePublish(state, repo, dir, sha, round, env) {
+  const name = packages[repo].name;
+  if (sh('git', ['rev-parse', 'HEAD'], dir, { quiet: true }).trim() !== sha) throw new Error(`the checkout is not at ${sha.slice(0, 10)}`);
+  const dirty = sh('git', ['status', '--porcelain', '--untracked-files=no'], dir, { quiet: true }).trim();
+  if (dirty) throw new Error(`the checkout differs from ${sha.slice(0, 10)}:\n${dirty}`);
+  const r = npmOut(['stage', 'publish', '--access', 'public', '--ignore-scripts'], env, dir);
+  if (r.status !== 0) throw new Error(`npm stage publish failed (${r.status}):\n${(r.stderr || r.stdout).trim().split('\n').slice(-12).join('\n')}`);
+  const stageId = parseStageId(r.stdout) ?? pendingStages(env).find((i) => isPendingStage(i, name, t.version))?.id;
+  if (!stageId) throw new Error(`npm stage publish answered without a stage id:\n${r.stdout.trim()}`);
+  state.packages[repo] = { name, sha, stageId, round, stagedAt: new Date().toISOString() };
+  saveState(state);
+  step(repo, `staged ${name}@${t.version}: stage ${stageId}`);
+  return stageId;
+}
+/** One run of --check-approved or --stage. Returns the exit code. */
+async function stagedRun() {
+  mkdirSync(work, { recursive: true });
+  const state = loadState();
+  const env = npmAuthEnv();
+  const { live, staged } = registryStatus(state, env);
+  console.log(`${stage ? 'STAGE' : 'CHECK'} of train ${t.version}: ${live.size} of ${t.repos.length} live, ${staged.size} staged and waiting for approval\n`);
+  const failed = [];
+  for (const repo of publishOrder(packages).filter((r) => live.has(r))) {
+    try {
+      afterLive(state, repo);
+    } catch (error) {
+      failed.push(repo);
+      console.error(`FAIL ${repo}: ${error.message}`);
+    }
+  }
+  const plan = planRound(packages, { live, staged });
+  if (plan.staged.length) console.log(`\nStaged, waiting for approval on npmjs.com: ${plan.staged.map((r) => `${packages[r].name} (stage ${state.packages[r]?.stageId ?? 'see npm stage list'})`).join(', ')}`);
+  let ready = publishOrder(packages).filter((r) => plan.ready.includes(r));
+  if (opt('--only')) ready = ready.filter((r) => opt('--only').split(',').includes(r));
+  console.log(`Next round: ${ready.join(', ') || 'none'}`);
+  for (const d of plan.deferred) console.log(`  later: ${d.repo} (waits for ${d.waitingFor.length > 8 ? `${d.waitingFor.length} packages` : d.waitingFor.join(', ')})`);
+  if (live.size === t.repos.length) console.log(`\nPASS: all ${t.repos.length} packages of ${t.version} are live`);
+  if (checkApproved || !ready.length) return failed.length ? 1 : 0;
+
+  const round = state.rounds.length + 1;
+  console.log(`\nROUND ${round}: ${ready.length} package(s)`);
+  const prepared = [];
+  for (const repo of ready) {
+    console.log(`\n== ${repo}`);
+    const dir = join(work, repo);
+    try {
+      const tagSha = checkoutForRelease(repo, dir);
+      const sha = prepareRelease(repo, dir, remoteTags(dir), tagSha);
+      step(repo, `${tagSha ? 'tag' : 'main'} at ${sha.slice(0, 10)}`);
+      prepared.push({ repo, dir, sha });
+    } catch (error) {
+      failed.push(repo);
+      console.error(`FAIL ${repo}: ${error.message}`);
+    }
+  }
+  console.log(`\nwaiting for CI of ${prepared.map((p) => p.repo).join(', ') || 'none'}`);
+  const ci = await Promise.allSettled(prepared.map((p) => waitForRun(p.repo, 'ci.yml', p.sha)));
+  const done = [];
+  prepared.forEach((p, i) => {
+    try {
+      if (ci[i].status === 'rejected') throw ci[i].reason;
+      tagRelease(p.dir, packages[p.repo].name, p.sha);
+      step(p.repo, `CI green, tag v${t.version} on ${p.sha.slice(0, 10)}, staging`);
+      done.push({ repo: p.repo, name: packages[p.repo].name, version: t.version, sha: p.sha, stageId: stagePublish(state, p.repo, p.dir, p.sha, round, env) });
+    } catch (error) {
+      failed.push(p.repo);
+      console.error(`FAIL ${p.repo}: ${error.message}`);
+    }
+  });
+  if (done.length) {
+    state.rounds.push({ round, at: new Date().toISOString(), staged: done.map((d) => d.repo), failed });
+    saveState(state);
+    const report = roundReport(round, t.version, done, plan);
+    writeFileSync(join(work, `stage-round-${round}.txt`), report);
+    writeFileSync(join(work, `stage-round-${round}.json`), JSON.stringify({ round, version: t.version, staged: done, failed }, null, 2) + '\n');
+    console.log(`\n${report}`);
+  }
+  if (failed.length) console.error(`FAIL in round ${round}: ${failed.join(', ')} (fix them and run --stage again: what is staged or live is skipped, a pushed tag stays as it is)`);
+  return failed.length ? 1 : 0;
+}
+
 // ---- the order, from main of every repository
 mkdirSync(packs, { recursive: true });
 const packages = {};
@@ -87,6 +331,7 @@ for (const repo of t.repos) {
   if (!res.ok) throw new Error(`${repo}: package.json answered ${res.status}`);
   packages[repo] = await res.json();
 }
+if (stage || checkApproved) process.exit(await stagedRun());
 let order = publishOrder(packages);
 if (opt('--only')) order = order.filter((r) => opt('--only').split(',').includes(r));
 if (opt('--from')) order = order.slice(order.indexOf(opt('--from')));
@@ -97,44 +342,19 @@ for (const repo of order) {
   console.log(`\n== ${repo}`);
   const dir = join(work, repo);
   try {
-    if (!existsSync(dir)) sh('git', ['clone', '--quiet', `https://github.com/${OWNER}/${repo}.git`, dir], work);
-    else {
-      // a dry run that stopped half-way leaves its edits behind: start from main as it is
-      sh('git', ['-C', dir, 'checkout', '--quiet', '--', '.'], work);
-      sh('git', ['-C', dir, 'pull', '--quiet', '--ff-only'], work);
-    }
-    const tags = remoteTags(dir);
-    const name = packages[repo].name;
     if (release) {
+      const name = packages[repo].name;
       const published = spawnSync('npm', ['view', `${name}@${t.version}`, 'version'], { encoding: 'utf8' });
       if (published.status === 0 && published.stdout.trim() === t.version) {
         step(repo, `${name}@${t.version} is on npm already: skipped`);
         done.push(repo);
         continue;
       }
-      step(repo, 'release edits, lockfile against the registry');
-      applyReleaseEdits(dir, t, { tags });
-      sh('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], dir);
-      sh('npm', ['ci', '--no-audit', '--no-fund'], dir, { quiet: true });
-      runIf(dir, 'docs:api');
-      sh('npm', ['run', 'build', '--if-present'], dir, { quiet: true });
-      sh(process.execPath, [join(here, 'package-gates.mjs'), dir, '--pack', '--release'], dir);
-      const files = ['package.json', 'package-lock.json', 'CHANGELOG.md', 'README.md', 'docs/api-reference.md'].filter((f) => existsSync(join(dir, f)));
-      if (sh('git', ['status', '--porcelain', '--', ...files], dir, { quiet: true }).trim()) {
-        sh('git', ['add', '--', ...files], dir);
-        sh('git', ['commit', '--quiet', '-m', `Updated: Version ${t.version}, the first npm release`, '-m', releaseCommitBody(t, tags)], dir);
-        push(dir, 'HEAD:main');
-      }
-      const sha = sh('git', ['rev-parse', 'HEAD'], dir, { quiet: true }).trim();
-      step(repo, `main at ${sha.slice(0, 10)}, waiting for CI`);
+      const tagSha = checkoutForRelease(repo, dir);
+      const sha = prepareRelease(repo, dir, remoteTags(dir), tagSha);
+      step(repo, `${tagSha ? 'tag' : 'main'} at ${sha.slice(0, 10)}, waiting for CI`);
       await waitForRun(repo, 'ci.yml', sha);
-      // a tag is permanent: one that exists already is used as it is, never moved
-      const remoteTag = sh('git', ['ls-remote', '--tags', 'origin', `refs/tags/v${t.version}^{}`], dir, { quiet: true }).trim().split(/\s+/)[0];
-      if (remoteTag && remoteTag !== sha) throw new Error(`v${t.version} exists already on ${remoteTag.slice(0, 10)}, not on ${sha.slice(0, 10)}: the release goes on with the next version`);
-      if (!remoteTag) {
-        sh('git', ['tag', '-a', `v${t.version}`, '-m', `${name} ${t.version}`, sha], dir);
-        push(dir, `v${t.version}`);
-      }
+      tagRelease(dir, name, sha);
       step(repo, `tag v${t.version} pushed, waiting for the Release workflow`);
       await waitForRun(repo, 'release.yml', sha, Number(process.env.EXP_RELEASE_WAIT_MINUTES || 60));
       step(repo, 'verifying from the registry');
@@ -147,6 +367,14 @@ for (const repo of order) {
       if (packages[repo].exports) sh(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(name)}); console.log('imports')`], probe);
       step(repo, `PASS ${name}@${t.version} ${integrity.slice(0, 20)}... provenance ${attestations}`);
     } else {
+      if (!existsSync(dir)) sh('git', ['clone', '--quiet', `https://github.com/${OWNER}/${repo}.git`, dir], work);
+      else {
+        // a dry run that stopped half-way leaves its edits behind: start from main as it is
+        sh('git', ['-C', dir, 'checkout', '--quiet', '--', '.'], work);
+        sh('git', ['-C', dir, 'pull', '--quiet', '--ff-only'], work);
+      }
+      const tags = remoteTags(dir);
+      const name = packages[repo].name;
       step(repo, 'npm ci, the train so far in place of the internal pins');
       sh('npm', ['ci', '--no-audit', '--no-fund'], dir, { quiet: true });
       if (readdirSync(packs).some((f) => f.endsWith('.tgz'))) sh(process.execPath, [join(here, 'sync-swap.mjs'), dir, packs], dir, { quiet: true });
