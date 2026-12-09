@@ -247,7 +247,7 @@ function stagePublish(state, repo, dir, sha, round, env) {
   if (sh('git', ['rev-parse', 'HEAD'], dir, { quiet: true }).trim() !== sha) throw new Error(`the checkout is not at ${sha.slice(0, 10)}`);
   const dirty = sh('git', ['status', '--porcelain', '--untracked-files=no'], dir, { quiet: true }).trim();
   if (dirty) throw new Error(`the checkout differs from ${sha.slice(0, 10)}:\n${dirty}`);
-  const r = npmOut(['stage', 'publish', '--access', 'public', '--ignore-scripts'], env, dir);
+  const r = npmOut(['stage', 'publish', '--access', 'public', '--ignore-scripts', '--provenance=false'], env, dir);
   if (r.status !== 0) throw new Error(`npm stage publish failed (${r.status}):\n${(r.stderr || r.stdout).trim().split('\n').slice(-12).join('\n')}`);
   const stageId = parseStageId(r.stdout) ?? pendingStages(env).find((i) => isPendingStage(i, name, t.version))?.id;
   if (!stageId) throw new Error(`npm stage publish answered without a stage id:\n${r.stdout.trim()}`);
