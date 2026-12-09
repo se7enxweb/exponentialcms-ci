@@ -64,7 +64,7 @@ const step = (repo, what) => console.log(`  [${repo}] ${what}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Waits until the workflow run of that file on that commit has completed; throws unless it succeeded. */
-async function waitForRun(repo, workflow, sha, minutes = 45) {
+async function waitForRun(repo, workflow, sha, minutes = Number(process.env.EXP_RELEASE_CI_WAIT_MINUTES || 45)) {
   const deadline = Date.now() + minutes * 60_000;
   while (Date.now() < deadline) {
     const out = execFileSync('gh', ['run', 'list', '-R', `${OWNER}/${repo}`, '--workflow', workflow, '--commit', sha, '--json', 'databaseId,status,conclusion', '--limit', '5'], { encoding: 'utf8' });
@@ -136,7 +136,7 @@ for (const repo of order) {
         push(dir, `v${t.version}`);
       }
       step(repo, `tag v${t.version} pushed, waiting for the Release workflow`);
-      await waitForRun(repo, 'release.yml', sha, 60);
+      await waitForRun(repo, 'release.yml', sha, Number(process.env.EXP_RELEASE_WAIT_MINUTES || 60));
       step(repo, 'verifying from the registry');
       const integrity = sh('npm', ['view', `${name}@${t.version}`, 'dist.integrity'], dir, { quiet: true }).trim();
       const attestations = sh('npm', ['view', `${name}@${t.version}`, 'dist.attestations.url'], dir, { quiet: true }).trim();
