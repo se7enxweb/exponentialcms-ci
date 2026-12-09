@@ -26,8 +26,14 @@ node scripts/release-verify.mjs --full
 
 # the coordinated publish, in dependency order, stopping at the first failure: a dry run unless --release
 node scripts/release-publish.mjs
-EXP_RELEASE_CONFIRM=1.0.1 node scripts/release-publish.mjs --release
+EXP_RELEASE_CONFIRM=<version of release.json> node scripts/release-publish.mjs --release --work <dir>
 ```
+
+The release edits (version, internal ranges, CHANGELOG section, README note, `docs/api-reference.md` regenerated)
+live in [`scripts/lib/release-edits.mjs`](scripts/lib/release-edits.mjs), shared by `release-verify.mjs --release`
+and `release-publish.mjs`, and are tested by `node --test test/*.test.mjs`. `unpublishedTags` in `release.json` holds
+a note per tag that exists on GitHub but never reached npm; the CHANGELOG section of every repository that has that
+tag starts with it.
 
 `release-publish.mjs --release` commits the version per package, waits for CI, pushes the tag `v<version>`, waits
 for the package's Release workflow (`release.yml`: the gates again, then `npm publish --provenance`) and verifies the

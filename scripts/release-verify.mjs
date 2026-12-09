@@ -11,14 +11,19 @@
 //   node scripts/release-verify.mjs                       clone main of every repo into ./work (shallow), static gates
 //   node scripts/release-verify.mjs --repos-dir ../       use existing clones instead (exponentialcms-*, create-...)
 //   node scripts/release-verify.mjs --full                also npm ci, build, pack, publint, attw (slow: one at a time)
-//   node scripts/release-verify.mjs --release             as for the release itself: every version is the train's,
+//   node scripts/release-verify.mjs --release             as for the release itself: the release edits of
+//                                                         release-publish.mjs (lib/release-edits.mjs) are applied to
+//                                                         each checkout first (with --full after npm ci, then
+//                                                         docs:api), and then every version must be the train's,
 //                                                         every internal range ^<train>, no git source even in
-//                                                         devDependencies, a CHANGELOG section for the version
+//                                                         devDependencies, a CHANGELOG section for the version.
+//                                                         With --repos-dir the edits land in those clones: use a copy
 //   --json <file>                                         also write the results as JSON
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LICENSE, OWNER, SCOPE, internalDeps, isNonRegistrySpec, publishOrder, train } from './lib/train.mjs';
+import { applyReleaseEdits, remoteTags } from './lib/release-edits.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -40,16 +45,29 @@ for (const repo of t.repos) {
   if (!reposDir) {
     mkdirSync(work, { recursive: true });
     if (!existsSync(dir)) execFileSync('git', ['clone', '--quiet', '--depth', '1', `https://github.com/${OWNER}/${repo}.git`, dir], { stdio: 'inherit' });
-    else execFileSync('git', ['-C', dir, 'pull', '--quiet', '--ff-only'], { stdio: 'inherit' });
+    else {
+      // the release edits of an earlier --release run: start from main as it is
+      execFileSync('git', ['-C', dir, 'checkout', '--quiet', '--', '.'], { stdio: 'inherit' });
+      execFileSync('git', ['-C', dir, 'pull', '--quiet', '--ff-only'], { stdio: 'inherit' });
+    }
   }
   if (!existsSync(join(dir, 'package.json'))) {
     rows.push({ repo, ok: false, problems: ['no checkout (package.json missing)'] });
     continue;
   }
   dirs[repo] = dir;
+  // npm ci needs package.json as the lockfile has it: with --full the edits come after it
+  const edit = () => applyReleaseEdits(dir, t, { tags: remoteTags(dir) });
+  if (release && !full) edit();
   packages[repo] = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
   if (full) {
-    for (const step of [['ci', '--no-audit', '--no-fund'], ['run', 'build', '--if-present']]) {
+    const steps = [['ci', '--no-audit', '--no-fund'], ...(release ? ['edit'] : []), ['run', 'build', '--if-present']];
+    for (const step of steps) {
+      if (step === 'edit') {
+        packages[repo] = edit();
+        if (packages[repo].scripts?.['docs:api']) steps.splice(steps.indexOf(step) + 1, 0, ['run', 'docs:api']);
+        continue;
+      }
       const r = spawnSync('npm', step, { cwd: dir, encoding: 'utf8' });
       if (r.status !== 0) {
         rows.push({ repo, ok: false, problems: [`npm ${step.join(' ')} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' | ')}`] });

@@ -22,6 +22,8 @@ jobs:
       - name: The workflows (actionlint)
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color -ignore 'SC2016'
       - name: The scripts parse
-        run: for f in scripts/*.mjs; do node --check "$f"; done
+        run: for f in scripts/*.mjs scripts/lib/*.mjs; do node --check "$f"; done
+      - name: The release edits (node --test)
+        run: node --test test/*.test.mjs
       - name: repos.json lists every package once
         run: node -e 'const { repos } = require("./repos.json"); if (new Set(repos).size !== repos.length || repos.length === 0) process.exit(1); console.log(repos.length + " packages")'
