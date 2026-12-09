@@ -40,8 +40,33 @@ for the package's Release workflow (`release.yml`: the gates again, then `npm pu
 package from the registry before it starts the next one. Tags and published versions are permanent: a failure
 stops the run; it goes on with `--from <repo>` once fixed, and a published version is never replaced.
 
-Each package's `.github/workflows/release.yml` is a copy of [`templates/release.yml`](templates/release.yml); it needs
-the secret `NPM_TOKEN` (or npm trusted publishing once the package exists on npm).
+### Staged publishing, in rounds
+
+npm staged publishing (npm 11.15.0 or later, Node.js 22.14 or later) splits a publish in two: `npm stage publish`
+places the version in the registry without 2FA, and a maintainer approves it with 2FA on npmjs.com (Staged Packages,
+up to 100 at once); only then is it installable. A brand-new package shows a placeholder `0.0.0-stage` until then.
+A package can only be built against the registry once the internal packages it needs are live, so the train goes out
+in rounds, one dependency layer each ([`scripts/lib/stage-rounds.mjs`](scripts/lib/stage-rounds.mjs), tested by
+`node --test test/*.test.mjs`):
+
+```sh
+# one round: every package whose internal dependencies are live is built, committed, tagged and staged
+EXP_RELEASE_CONFIRM=<version> EXP_NPM_TOKEN_FILE=<file> node scripts/release-publish.mjs --stage --work <dir>
+# after the approval on npmjs.com: the approved versions verified from the registry, their GitHub releases created
+EXP_RELEASE_CONFIRM=<version> EXP_NPM_TOKEN_FILE=<file> node scripts/release-publish.mjs --check-approved --work <dir>
+```
+
+`--stage` reuses a tag that exists already (never moves it), runs CI for the whole round at once, stages each package
+from its tagged checkout with the token in a temporary npmrc, and writes `<work>/stage-round-<n>.txt` (package,
+version, stage id) and `<work>/stage-state.json`. Run it again after each approval: live packages are skipped, staged
+ones are never staged again. 1.0.2, the first npm release, was staged this way from the tagged checkouts, so its
+versions carry no provenance attestation.
+
+Later releases stage from CI: each package's `.github/workflows/release.yml` is a copy of
+[`templates/release.yml`](templates/release.yml), which runs `npm stage publish --provenance` on the tag, through npm
+trusted publishing with staged publishing allowed (`npm trust ... --allow-stage-publish`), or the secret `NPM_TOKEN`
+(a granular token, no 2FA bypass needed) until the package has a trusted publisher. The copies in the packages move to
+it in the next release cycle; the maintainer then approves each round on npmjs.com and `--check-approved` verifies it.
 
 ## Use in a package
 
