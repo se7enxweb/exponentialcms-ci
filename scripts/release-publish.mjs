@@ -247,7 +247,14 @@ function stagePublish(state, repo, dir, sha, round, env) {
   if (sh('git', ['rev-parse', 'HEAD'], dir, { quiet: true }).trim() !== sha) throw new Error(`the checkout is not at ${sha.slice(0, 10)}`);
   const dirty = sh('git', ['status', '--porcelain', '--untracked-files=no'], dir, { quiet: true }).trim();
   if (dirty) throw new Error(`the checkout differs from ${sha.slice(0, 10)}:\n${dirty}`);
-  const r = npmOut(['stage', 'publish', '--access', 'public', '--ignore-scripts', '--provenance=false'], env, dir);
+  // npm rate-limits staging (429) after a burst: wait and try again, up to 5 times (3, 6, 9, 12 minutes)
+  let r;
+  for (let attempt = 1; ; attempt++) {
+    r = npmOut(['stage', 'publish', '--access', 'public', '--ignore-scripts', '--provenance=false'], env, dir);
+    if (r.status === 0 || attempt > 4 || !/E429|Too Many Requests|rate limit/i.test(`${r.stderr}${r.stdout}`)) break;
+    step(repo, `npm rate limit, waiting ${3 * attempt} minutes (try ${attempt + 1} of 5)`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3 * attempt * 60_000);
+  }
   if (r.status !== 0) throw new Error(`npm stage publish failed (${r.status}):\n${(r.stderr || r.stdout).trim().split('\n').slice(-12).join('\n')}`);
   const stageId = parseStageId(r.stdout) ?? pendingStages(env).find((i) => isPendingStage(i, name, t.version))?.id;
   if (!stageId) throw new Error(`npm stage publish answered without a stage id:\n${r.stdout.trim()}`);
@@ -306,6 +313,7 @@ async function stagedRun() {
       tagRelease(p.dir, packages[p.repo].name, p.sha);
       step(p.repo, `CI green, tag v${t.version} on ${p.sha.slice(0, 10)}, staging`);
       done.push({ repo: p.repo, name: packages[p.repo].name, version: t.version, sha: p.sha, stageId: stagePublish(state, p.repo, p.dir, p.sha, round, env) });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000); // spread the stage calls out (npm rate limit)
     } catch (error) {
       failed.push(p.repo);
       console.error(`FAIL ${p.repo}: ${error.message}`);
