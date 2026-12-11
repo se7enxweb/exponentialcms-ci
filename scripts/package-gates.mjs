@@ -11,6 +11,8 @@
 //   hygiene    no internal host names, private paths, secrets, stale kernel pull requests, or the old product name
 //   pack       (--pack) npm pack: only the intended files, every exports/bin/types target inside the tarball
 //   lint       (--pack) publint --strict and @arethetypeswrong/cli on the packed tarball
+//   dts        (--pack) every .d.ts of the tarball type-checked with skipLibCheck: false (scripts/lib/dts-check.mjs):
+//              a declaration TypeScript emits but cannot read back fails in a consumer's strict project
 //
 //   node package-gates.mjs [dir] [--pack] [--release] [--json]
 //
@@ -19,6 +21,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { checkDeclarations } from './lib/dts-check.mjs';
 import { DEP_SECTIONS, HYGIENE_RULES, HYGIENE_SKIP, LICENSE, LICENSE_IDS, OWNER, SCOPE, isNonRegistrySpec, train } from './lib/train.mjs';
 
 const args = process.argv.slice(2);
@@ -213,6 +216,13 @@ if (withPack) {
   collect(pkg.exports); collect(pkg.main); collect(pkg.module); collect(pkg.types); collect(pkg.bin);
   for (const t of targets) if (files.length && !files.includes(t)) fail(g, `${t} (exports/main/types/bin) is not in the tarball`);
   if (results.length === before) pass(g, `${files.length} files`);
+
+  if (files.length) {
+    const dts = checkDeclarations(dir, files);
+    if (dts.error) fail('dts', `tsc failed: ${dts.error}`);
+    else if (!dts.ok) fail('dts', `${dts.own.length} error(s) with skipLibCheck false: ${dts.own.slice(0, 5).join(' | ')}`);
+    else pass('dts', dts.checked ? `${dts.checked} declaration files clean with skipLibCheck false${dts.other.length ? ` (${dts.other.length} in third-party typings, not counted)` : ''}` : 'no declaration files');
+  }
 
   const work = mkdtempSync(join(tmpdir(), 'exp-gates-'));
   const packed = spawnSync('npm', ['pack', '--ignore-scripts', '--pack-destination', work], { cwd: dir, encoding: 'utf8' });
