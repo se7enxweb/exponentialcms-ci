@@ -125,6 +125,10 @@ for (const repo of order) {
       continue;
     }
     const dir = join(reposDir, repo);
+    // a tag goes only to the package's own repository: never the kernel, never another checkout
+    const origin = git(dir, 'remote', 'get-url', 'origin').replace(/\.git$/, '');
+    if (origin !== `https://github.com/${OWNER}/${repo}`) throw new Error(`origin of ${dir} is ${origin}, not https://github.com/${OWNER}/${repo}: refused`);
+    if (repo === 'exponential' || !(repo.startsWith('exponentialcms-') || repo === 'create-exponentialcms')) throw new Error(`${repo} is not an @exponentialcms package repository: refused`);
     git(dir, 'fetch', '--quiet', '--tags', 'origin');
     if (git(dir, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'main') throw new Error('the clone is not on main');
     const sha = git(dir, 'rev-parse', 'HEAD');
@@ -146,13 +150,14 @@ for (const repo of order) {
       if (ci !== 'success') throw new Error(`CI on ${sha.slice(0, 10)}: ${ci}`);
     }
     if (!pushTags) {
-      row.result = remote ? `ready (${tag} exists on main)` : 'ready';
+      row.result = `${remote ? `ready (${tag} exists on main)` : 'ready'}: would tag ${tag} on ${sha} in ${origin}`;
       console.log(`  [${repo}] ${name}@${version} ${row.result}`);
       continue;
     }
     if (!remote) {
       if (!run('git', ['-C', dir, 'rev-parse', '-q', '--verify', `refs/tags/${tag}`]).ok) git(dir, 'tag', '-a', tag, '-m', `${name} ${version}`, sha);
       else if (git(dir, 'rev-parse', `${tag}^{}`) !== sha) throw new Error(`a local tag ${tag} is on another commit; it was never pushed, so remove it by hand and run again`);
+      if (git(dir, 'rev-parse', `${tag}^{}`) !== sha) throw new Error(`the local ${tag} is not on ${sha}: refused`);
       push(dir, tag);
       console.log(`  [${repo}] pushed ${tag} (${sha.slice(0, 10)})`);
     }
