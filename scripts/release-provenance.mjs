@@ -171,12 +171,12 @@ for (const repo of order) {
     }
     let rel = await waitForRelease(repo, tag);
     // Sigstore's transparency log answers 500 at times (TLOG_CREATE_ENTRY_ERROR): npm then publishes nothing, so the
-    // failed job runs again on the same tag, up to three times; the version on the registry is never touched
-    for (let attempt = 1; attempt <= 3 && rel.conclusion !== 'success' && !isLive(name, version); attempt++) {
+    // failed job runs again on the same tag, up to six times, 5 minutes apart; the version on the registry is never touched
+    for (let attempt = 1; attempt <= 6 && rel.conclusion !== 'success' && !isLive(name, version); attempt++) {
       const log = run('gh', ['run', 'view', String(rel.databaseId), '-R', `${OWNER}/${repo}`, '--log-failed']).out;
       if (!/TLOG_CREATE_ENTRY_ERROR|unexpected result from transparency log/.test(log)) break;
-      console.log(`  [${repo}] the transparency log failed (Sigstore 500); the failed job runs again (${attempt}/3)`);
-      await sleep(60_000);
+      console.log(`  [${repo}] the transparency log failed (Sigstore 500); the failed job runs again in 5 minutes (${attempt}/6)`);
+      await sleep(300_000);
       sh('gh', ['run', 'rerun', String(rel.databaseId), '--failed', '-R', `${OWNER}/${repo}`]);
       await sleep(30_000);
       rel = await waitForRelease(repo, tag);
