@@ -62,11 +62,25 @@ version, stage id) and `<work>/stage-state.json`. Run it again after each approv
 ones are never staged again. 1.0.2, the first npm release, was staged this way from the tagged checkouts, so its
 versions carry no provenance attestation.
 
-Later releases stage from CI: each package's `.github/workflows/release.yml` is a copy of
-[`templates/release.yml`](templates/release.yml), which runs `npm stage publish --provenance` on the tag, through npm
-trusted publishing with staged publishing allowed (`npm trust ... --allow-stage-publish`), or the secret `NPM_TOKEN`
-(a granular token, no 2FA bypass needed) until the package has a trusted publisher. The copies in the packages move to
-it in the next release cycle; the maintainer then approves each round on npmjs.com and `--check-approved` verifies it.
+Later releases are published from CI, on a GitHub-hosted runner (npm generates provenance only there; the exp-ci
+self-hosted runners cannot). Each package's `.github/workflows/release.yml` is a copy of
+[`templates/release.yml`](templates/release.yml): on the tag it runs `npm publish --provenance`, authenticated through
+npm trusted publishing (OIDC, `npm trust github <package> --file release.yml --repo se7enxweb/<repository>
+--allow-publish --allow-stage-publish`) or the secret `NPM_TOKEN`. When npm refuses a direct publish (`E_STAGE_REQUIRED`,
+a package not on npm yet, or a token that may only stage), the same run stages the version with
+`npm stage publish --provenance`; the maintainer then approves it on npmjs.com and `--check-approved` verifies it.
+A package with a trusted publisher that allows publishing goes live without the approval step. Either way the version
+carries a provenance attestation. [`scripts/release-provenance.mjs`](scripts/release-provenance.mjs) pushes the tags of
+such a release in dependency order, one Release workflow at a time, after checking each release commit and its CI;
+`--verify` lists which versions carry an attestation. A package whose train version was taken already is released at
+its own version (release.json `versions`), and internal ranges stay anywhere from `^<rangeFloor>` up to the
+dependency's version:
+
+```sh
+node scripts/release-provenance.mjs --repos-dir <dir>            # checks only
+node scripts/release-provenance.mjs --repos-dir <dir> --push     # tags, waits for each Release workflow
+node scripts/release-provenance.mjs --verify                     # provenance on npm, package by package
+```
 
 ## Use in a package
 
