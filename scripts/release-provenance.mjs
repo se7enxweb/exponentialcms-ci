@@ -126,8 +126,10 @@ for (const repo of order) {
     }
     const dir = join(reposDir, repo);
     // a tag goes only to the package's own repository: never the kernel, never another checkout
-    const origin = git(dir, 'remote', 'get-url', 'origin').replace(/\.git$/, '');
-    if (origin !== `https://github.com/${OWNER}/${repo}`) throw new Error(`origin of ${dir} is ${origin}, not https://github.com/${OWNER}/${repo}: refused`);
+    // exactly github.com/<owner>/<repo>, over https or ssh (git@github.com or a github-as-* ssh host alias)
+    const origin = git(dir, 'remote', 'get-url', 'origin');
+    const m = /^(?:https:\/\/github\.com\/|git@github(?:\.com|-as-[A-Za-z0-9]+):)([^/]+)\/([^/]+?)(?:\.git)?$/.exec(origin);
+    if (!m || m[1] !== OWNER || m[2] !== repo) throw new Error(`origin of ${dir} is ${origin}, not github.com/${OWNER}/${repo}: refused`);
     if (repo === 'exponential' || !(repo.startsWith('exponentialcms-') || repo === 'create-exponentialcms')) throw new Error(`${repo} is not an @exponentialcms package repository: refused`);
     git(dir, 'fetch', '--quiet', '--tags', 'origin');
     if (git(dir, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'main') throw new Error('the clone is not on main');
