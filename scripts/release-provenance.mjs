@@ -141,7 +141,13 @@ for (const repo of order) {
     if (lock.version !== version || lock.packages?.['']?.version !== version) throw new Error(`package-lock.json on main is not at ${version}`);
     const changelog = run('git', ['-C', dir, 'show', 'HEAD:CHANGELOG.md']).out;
     if (!new RegExp(`^## \\[?${version.replace(/\./g, '\\.')}\\]?`, 'm').test(changelog)) throw new Error(`CHANGELOG.md on main has no ${version} section`);
-    if (run('git', ['-C', dir, 'show', 'HEAD:.github/workflows/release.yml']).out !== template.trim()) throw new Error('.github/workflows/release.yml on main is not templates/release.yml');
+    // the provenance workflow: hosted runner, id-token: write, npm publish --provenance with the staged fallback
+    // (the template's later revisions, e.g. a longer registry wait, keep these)
+    const wf = run('git', ['-C', dir, 'show', 'HEAD:.github/workflows/release.yml']).out;
+    for (const must of ['runs-on: ubuntu-latest', 'id-token: write', 'npm publish --provenance --access public', 'npm stage publish --provenance --access public']) {
+      if (!wf.includes(must)) throw new Error(`.github/workflows/release.yml on main lacks "${must}" (copy templates/release.yml)`);
+    }
+    if (wf !== template.trim()) console.log(`  [${repo}] note: release.yml differs from the current templates/release.yml`);
     for (const d of internalDeps(pkg, { dev: false })) {
       if (!run('npm', ['view', `${d.name}@${d.spec}`, 'version']).out) throw new Error(`${d.section} ${d.name}@${d.spec} resolves to nothing on npm`);
     }
@@ -164,7 +170,12 @@ for (const repo of order) {
       console.log(`  [${repo}] pushed ${tag} (${sha.slice(0, 10)})`);
     }
     const rel = await waitForRelease(repo, tag);
-    if (rel.conclusion !== 'success') throw new Error(`the Release workflow of ${tag} ended "${rel.conclusion}" (gh run view ${rel.databaseId} -R ${OWNER}/${repo} --log-failed)`);
+    // the publish can succeed while the workflow's own registry check gives up too early ("being processed"):
+    // a version that is live with its attestation is published, whatever the run's conclusion
+    for (let i = 0; rel.conclusion !== 'success' && i < 30 && !(isLive(name, version) && attestation(name, version)); i++) await sleep(20_000);
+    if (rel.conclusion !== 'success' && isLive(name, version) && attestation(name, version)) {
+      console.log(`  [${repo}] the Release run ${rel.databaseId} ended "${rel.conclusion}", but ${name}@${version} is live with provenance`);
+    } else if (rel.conclusion !== 'success') throw new Error(`the Release workflow of ${tag} ended "${rel.conclusion}" (gh run view ${rel.databaseId} -R ${OWNER}/${repo} --log-failed)`);
     if (isLive(name, version)) {
       const att = attestation(name, version);
       if (!att) throw new Error(`${name}@${version} is live without a provenance attestation`);
