@@ -22,7 +22,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { LICENSE, OWNER, SCOPE, internalDeps, isNonRegistrySpec, publishOrder, train } from './lib/train.mjs';
+import { LICENSE, OWNER, SCOPE, internalDeps, isNonRegistrySpec, publishOrder, releaseRangeOk, train, versionOf } from './lib/train.mjs';
 import { applyReleaseEdits, remoteTags } from './lib/release-edits.mjs';
 
 const args = process.argv.slice(2);
@@ -93,9 +93,12 @@ for (const repo of t.repos) {
 const fail = (check, message) => cross.push({ check, ok: false, message });
 const licenses = new Set(Object.values(packages).map((p) => p.license));
 if (licenses.size !== 1 || !licenses.has(LICENSE)) fail('spdx', `package.json license differs: ${[...licenses].join(' | ')}`);
-const versions = new Set(Object.values(packages).map((p) => p.version));
-if (versions.size !== 1) fail('versions', `versions differ: ${Object.entries(packages).map(([r, p]) => `${r}@${p.version}`).join(', ')}`);
-if (release && !(versions.size === 1 && versions.has(t.version))) fail('versions', `not every package is at the train version ${t.version}`);
+// every package at its own release version (release.json "versions", else the train's), in release mode; outside it,
+// every package of the same 1.x line
+const offTrain = Object.entries(packages).filter(([r, p]) => p.version !== versionOf(t, r));
+if (release && offTrain.length) fail('versions', `not at the train version: ${offTrain.map(([r, p]) => `${r}@${p.version} (${versionOf(t, r)})`).join(', ')}`);
+const majors = new Set(Object.values(packages).map((p) => String(p.version).split('.')[0]));
+if (majors.size !== 1) fail('versions', `major versions differ: ${Object.entries(packages).map(([r, p]) => `${r}@${p.version}`).join(', ')}`);
 const known = new Set(Object.values(packages).map((p) => p.name));
 for (const [repo, pkg] of Object.entries(packages)) {
   for (const d of internalDeps(pkg)) {
@@ -105,7 +108,7 @@ for (const [repo, pkg] of Object.entries(packages)) {
       continue;
     }
     if (isNonRegistrySpec(d.spec)) fail('sources', `${repo}: ${d.section} ${d.name} is "${d.spec}"`);
-    else if (release ? d.spec !== `^${t.version}` : !/^\^1\.\d+\.\d+$/.test(d.spec)) fail('ranges', `${repo}: ${d.section} ${d.name}@${d.spec} does not match the train (^${release ? t.version : '1.x.y'})`);
+    else if (release ? !releaseRangeOk(t, d.spec, d.repo) : !/^\^1\.\d+\.\d+$/.test(d.spec)) fail('ranges', `${repo}: ${d.section} ${d.name}@${d.spec} does not match the train (${release ? `^${t.rangeFloor ?? t.version} up to ^${versionOf(t, d.repo)}` : '^1.x.y'})`);
   }
 }
 let order = [];

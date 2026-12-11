@@ -1,6 +1,13 @@
 {
-  "version": "1.0.2",
-  "note": "The version every @exponentialcms/* package is published at next: the first npm release. v1.0.0 exists as a GitHub tag only and is never published to npm, because the packages changed after it was tagged. v1.0.1 was tagged on exponentialcms-client, exponentialcms-datatypes and exponentialcms-richtext (with GitHub releases), but their Release workflow refused to publish it: the README still said the package was not on npm and the CHANGELOG had no 1.0.1 section. 1.0.1 was never published either, so 1.0.2 is the first npm release; the tags stay as they are.",
+  "version": "1.0.3",
+  "note": "The version every @exponentialcms/* package is published at next. 1.0.3 is the first release published from GitHub-hosted CI with npm provenance (1.0.2, the first npm release, was staged from tagged checkouts without it). \"versions\" names the packages that are released at another version, because their train version was taken before: a published version is never changed or replaced. Internal dependency ranges stay ^1.0.2 or later (\"rangeFloor\"): every 1.0.x since then is compatible.",
+  "rangeFloor": "1.0.2",
+  "versions": {
+    "exponentialcms-api": "1.0.4",
+    "exponentialcms-mock": "1.0.4",
+    "create-exponentialcms": "1.0.1"
+  },
+  "versionsNote": "exponentialcms-api and exponentialcms-mock 1.0.3 were staged from a maintainer's machine without provenance, so their provenance release is 1.0.4. create-exponentialcms was never on npm; its first release is 1.0.1.",
   "unpublishedTags": {
     "v1.0.1": "The GitHub tag v1.0.1 of this package (and its GitHub release) was never published to npm: the Release\nworkflow refused it, because the README still said the package was not on npm and the CHANGELOG had no 1.0.1\nsection. 1.0.2 is the first version on npm; it holds everything v1.0.1 did."
   }

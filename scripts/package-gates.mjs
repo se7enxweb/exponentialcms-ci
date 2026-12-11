@@ -22,7 +22,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkDeclarations } from './lib/dts-check.mjs';
-import { DEP_SECTIONS, HYGIENE_RULES, HYGIENE_SKIP, LICENSE, LICENSE_IDS, OWNER, SCOPE, isNonRegistrySpec, train } from './lib/train.mjs';
+import { DEP_SECTIONS, HYGIENE_RULES, HYGIENE_SKIP, LICENSE, LICENSE_IDS, OWNER, SCOPE, isNonRegistrySpec, releaseRangeOk, repoOf, train, versionOf } from './lib/train.mjs';
 
 const args = process.argv.slice(2);
 const dir = resolve(args.find((a) => !a.startsWith('--')) ?? '.');
@@ -73,11 +73,11 @@ const isLibrary = pkg.exports !== undefined || pkg.main !== undefined;
   for (const section of DEP_SECTIONS) {
     for (const [name, spec] of Object.entries(pkg[section] ?? {})) {
       if (!name.startsWith(SCOPE) || isNonRegistrySpec(spec)) continue;
-      const ok = release ? spec === `^${t.version}` : /^\^1\.\d+\.\d+$/.test(spec);
-      if (!ok) fail(g, `${section}: ${name}@${spec} is not the train's range (^${release ? t.version : '1.x.y'})`);
+      const ok = release ? releaseRangeOk(t, spec, repoOf(name)) : /^\^1\.\d+\.\d+$/.test(spec);
+      if (!ok) fail(g, `${section}: ${name}@${spec} is not the train's range (${release ? `^${t.rangeFloor ?? t.version} up to ^${versionOf(t, repoOf(name))}` : '^1.x.y'})`);
     }
   }
-  if (release && pkg.version !== t.version) fail(g, `version ${pkg.version} is not the train's ${t.version}`);
+  if (release && pkg.version !== versionOf(t, repo)) fail(g, `version ${pkg.version} is not the train's ${versionOf(t, repo)}`);
   if (results.length === before) pass(g, `${pkg.name}@${pkg.version}`);
 }
 

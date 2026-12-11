@@ -16,6 +16,31 @@ export function train() {
   return { ...release, repos };
 }
 
+/** The version a repository is released at in this train: release.json "versions", else the train version. */
+export function versionOf(t, repo) {
+  return t.versions?.[repo] ?? t.version;
+}
+
+/** Compares two x.y.z versions numerically (never as strings: 1.0.10 comes after 1.0.9). */
+export function compareVersions(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  return 0;
+}
+
+/**
+ * Whether an internal range fits the train in a release: ^x.y.z from the registry, at least release.json "rangeFloor"
+ * (the first version on npm; the train version when there is none) and at most the version the dependency is released
+ * at, so the range already resolves to a published version when the dependent is built.
+ */
+export function releaseRangeOk(t, spec, depRepo) {
+  const m = /^\^(\d+\.\d+\.\d+)$/.exec(String(spec));
+  if (!m) return false;
+  const floor = t.rangeFloor ?? t.version;
+  return compareVersions(m[1], floor) >= 0 && compareVersions(m[1], versionOf(t, depRepo)) <= 0;
+}
+
 /** The repository of a package name: @exponentialcms/client -> exponentialcms-client. */
 export function repoOf(name) {
   if (name === 'create-exponentialcms') return name;
