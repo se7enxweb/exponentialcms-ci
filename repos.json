@@ -8,6 +8,7 @@
     "exponentialcms-astro",
     "exponentialcms-auth",
     "exponentialcms-client",
+    "exponentialcms-client-typescript",
     "exponentialcms-codegen",
     "exponentialcms-commerce",
     "exponentialcms-datatypes",
