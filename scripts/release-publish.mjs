@@ -51,7 +51,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { OWNER, publishOrder, train } from './lib/train.mjs';
+import { OWNER, publishOrder, train, versionOf } from './lib/train.mjs';
 import { applyReleaseEdits, releaseCommitBody, remoteTags } from './lib/release-edits.mjs';
 import { isPendingStage, parseStageId, planRound, releaseNotes, roundReport } from './lib/stage-rounds.mjs';
 
@@ -186,10 +186,19 @@ function npmAuthEnv() {
   return { ...process.env, npm_config_userconfig: npmrc, NPM_CONFIG_PROVENANCE: 'false' };
 }
 const npmOut = (npmArgs, env, cwd = work) => spawnSync('npm', npmArgs, { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-/** The version is live: npm view answers it (a staged version is not visible before its approval). */
-const isLive = (name) => {
-  const r = npmOut(['view', `${name}@${t.version}`, 'version'], process.env);
-  return r.status === 0 && r.stdout.trim() === t.version;
+/**
+ * The version a repository is released at: release.json "versions", else the train version. A package released at
+ * a version of its own (the generated clients start at 0.0.x) is live, staged or verified at that version.
+ */
+const vOf = (repo) => versionOf(t, repo);
+/**
+ * The version is live: npm view answers it (a staged version is not visible before its approval). The registry
+ * decides, whatever stage-state.json says or does not say: a version staged by the package's own Release workflow
+ * is never in that file, and it must never be staged a second time.
+ */
+const isLive = (repo) => {
+  const r = npmOut(['view', `${packages[repo].name}@${vOf(repo)}`, 'version'], process.env);
+  return r.status === 0 && r.stdout.trim() === vOf(repo);
 };
 /** The staged versions of the account that wait for approval (npm stage list). */
 function pendingStages(env) {
@@ -204,28 +213,29 @@ function registryStatus(state, env) {
   const items = pendingStages(env);
   for (const repo of t.repos) {
     const name = packages[repo].name;
-    if (isLive(name)) live.add(repo);
-    else if (state.packages[repo]?.stageId || items.some((i) => isPendingStage(i, name, t.version))) staged.add(repo);
+    if (isLive(repo)) live.add(repo);
+    else if (state.packages[repo]?.stageId || items.some((i) => isPendingStage(i, name, vOf(repo)))) staged.add(repo);
   }
   return { live, staged, items };
 }
 /** A live package: verified from the registry (integrity, a clean install imports it), and its GitHub release. */
 function afterLive(state, repo) {
   const name = packages[repo].name;
+  const version = vOf(repo);
   const entry = (state.packages[repo] ??= { name });
   if (entry.githubRelease) return;
-  const integrity = sh('npm', ['view', `${name}@${t.version}`, 'dist.integrity'], work, { quiet: true }).trim();
-  if (!integrity) throw new Error(`${name}@${t.version}: no integrity on the registry`);
+  const integrity = sh('npm', ['view', `${name}@${version}`, 'dist.integrity'], work, { quiet: true }).trim();
+  if (!integrity) throw new Error(`${name}@${version}: no integrity on the registry`);
   const probe = mkdtempSync(join(tmpdir(), 'exp-release-probe-'));
   try {
     writeFileSync(join(probe, 'package.json'), '{ "private": true, "type": "module" }\n');
-    sh('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `${name}@${t.version}`], probe, { quiet: true });
+    sh('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `${name}@${version}`], probe, { quiet: true });
     if (packages[repo].exports) sh(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(name)})`], probe, { quiet: true });
   } finally {
     rmSync(probe, { recursive: true, force: true });
   }
   entry.integrity = integrity;
-  const tag = `v${t.version}`;
+  const tag = `v${version}`;
   const exists = spawnSync('gh', ['release', 'view', tag, '-R', `${OWNER}/${repo}`, '--json', 'url'], { encoding: 'utf8' });
   if (exists.status === 0) entry.githubRelease = JSON.parse(exists.stdout).url;
   else {
@@ -234,16 +244,17 @@ function afterLive(state, repo) {
     sh('git', ['fetch', '--quiet', '--tags', 'origin'], dir);
     const changelog = spawnSync('git', ['show', `${tag}:CHANGELOG.md`], { cwd: dir, encoding: 'utf8' }).stdout ?? '';
     const notes = join(work, `.release-notes-${repo}.md`);
-    writeFileSync(notes, releaseNotes(changelog, t.version, name));
-    entry.githubRelease = sh('gh', ['release', 'create', tag, '-R', `${OWNER}/${repo}`, '--verify-tag', '--title', `${name} ${t.version}`, '--notes-file', notes], work, { quiet: true }).trim();
+    writeFileSync(notes, releaseNotes(changelog, version, name));
+    entry.githubRelease = sh('gh', ['release', 'create', tag, '-R', `${OWNER}/${repo}`, '--verify-tag', '--title', `${name} ${version}`, '--notes-file', notes], work, { quiet: true }).trim();
     rmSync(notes, { force: true });
   }
   saveState(state);
-  step(repo, `live: ${name}@${t.version} ${integrity.slice(0, 20)}... GitHub release ${entry.githubRelease}`);
+  step(repo, `live: ${name}@${version} ${integrity.slice(0, 20)}... GitHub release ${entry.githubRelease}`);
 }
 /** Stages the package from its checkout at the tagged commit; returns the stage id. */
 function stagePublish(state, repo, dir, sha, round, env) {
   const name = packages[repo].name;
+  const version = vOf(repo);
   if (sh('git', ['rev-parse', 'HEAD'], dir, { quiet: true }).trim() !== sha) throw new Error(`the checkout is not at ${sha.slice(0, 10)}`);
   const dirty = sh('git', ['status', '--porcelain', '--untracked-files=no'], dir, { quiet: true }).trim();
   if (dirty) throw new Error(`the checkout differs from ${sha.slice(0, 10)}:\n${dirty}`);
@@ -256,11 +267,11 @@ function stagePublish(state, repo, dir, sha, round, env) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3 * attempt * 60_000);
   }
   if (r.status !== 0) throw new Error(`npm stage publish failed (${r.status}):\n${(r.stderr || r.stdout).trim().split('\n').slice(-12).join('\n')}`);
-  const stageId = parseStageId(r.stdout) ?? pendingStages(env).find((i) => isPendingStage(i, name, t.version))?.id;
+  const stageId = parseStageId(r.stdout) ?? pendingStages(env).find((i) => isPendingStage(i, name, version))?.id;
   if (!stageId) throw new Error(`npm stage publish answered without a stage id:\n${r.stdout.trim()}`);
   state.packages[repo] = { name, sha, stageId, round, stagedAt: new Date().toISOString() };
   saveState(state);
-  step(repo, `staged ${name}@${t.version}: stage ${stageId}`);
+  step(repo, `staged ${name}@${version}: stage ${stageId}`);
   return stageId;
 }
 /** One run of --check-approved or --stage. Returns the exit code. */
@@ -312,7 +323,7 @@ async function stagedRun() {
       if (ci[i].status === 'rejected') throw ci[i].reason;
       tagRelease(p.dir, packages[p.repo].name, p.sha);
       step(p.repo, `CI green, tag v${t.version} on ${p.sha.slice(0, 10)}, staging`);
-      done.push({ repo: p.repo, name: packages[p.repo].name, version: t.version, sha: p.sha, stageId: stagePublish(state, p.repo, p.dir, p.sha, round, env) });
+      done.push({ repo: p.repo, name: packages[p.repo].name, version: vOf(p.repo), sha: p.sha, stageId: stagePublish(state, p.repo, p.dir, p.sha, round, env) });
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000); // spread the stage calls out (npm rate limit)
     } catch (error) {
       failed.push(p.repo);
@@ -350,11 +361,18 @@ for (const repo of order) {
   console.log(`\n== ${repo}`);
   const dir = join(work, repo);
   try {
+    // A package released at a version of its own (release.json "versions") that is live already is done: the train's
+    // release edits would move it to the train version, which it is not released at.
+    if (vOf(repo) !== t.version && isLive(repo)) {
+      step(repo, `${packages[repo].name}@${vOf(repo)} (its own version) is on npm already: skipped`);
+      done.push(repo);
+      continue;
+    }
     if (release) {
       const name = packages[repo].name;
-      const published = spawnSync('npm', ['view', `${name}@${t.version}`, 'version'], { encoding: 'utf8' });
-      if (published.status === 0 && published.stdout.trim() === t.version) {
-        step(repo, `${name}@${t.version} is on npm already: skipped`);
+      const published = spawnSync('npm', ['view', `${name}@${vOf(repo)}`, 'version'], { encoding: 'utf8' });
+      if (published.status === 0 && published.stdout.trim() === vOf(repo)) {
+        step(repo, `${name}@${vOf(repo)} is on npm already: skipped`);
         done.push(repo);
         continue;
       }
