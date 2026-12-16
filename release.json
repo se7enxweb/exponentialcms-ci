@@ -5,9 +5,10 @@
   "versions": {
     "exponentialcms-api": "1.0.4",
     "exponentialcms-mock": "1.0.4",
-    "create-exponentialcms": "1.0.1"
+    "create-exponentialcms": "1.0.1",
+    "exponentialcms-datatypes": "1.0.5"
   },
-  "versionsNote": "exponentialcms-api and exponentialcms-mock 1.0.3 were staged from a maintainer's machine without provenance, so their provenance release is 1.0.4. create-exponentialcms was never on npm; its first release is 1.0.1.",
+  "versionsNote": "exponentialcms-api and exponentialcms-mock 1.0.3 were staged from a maintainer's machine without provenance, so their provenance release is 1.0.4. create-exponentialcms was never on npm; its first release is 1.0.1. exponentialcms-datatypes 1.0.4 was tagged with a git source in devDependencies and the train version 1.0.3, so the release gates refused it and it never reached npm; its release with the value types generated from the server's contract is 1.0.5.",
   "unpublishedTags": {
     "v1.0.1": "The GitHub tag v1.0.1 of this package (and its GitHub release) was never published to npm: the Release\nworkflow refused it, because the README still said the package was not on npm and the CHANGELOG had no 1.0.1\nsection. 1.0.2 is the first version on npm; it holds everything v1.0.1 did."
   }
