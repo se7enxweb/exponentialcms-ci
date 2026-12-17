@@ -7,7 +7,7 @@
     "exponentialcms-mock": "1.0.4",
     "create-exponentialcms": "1.0.1",
     "exponentialcms-datatypes": "1.0.5",
-    "exponentialcms-client-typescript": "0.0.3"
+    "exponentialcms-client-typescript": "0.0.4"
   },
   "versionsNote": "exponentialcms-api and exponentialcms-mock 1.0.3 were staged from a maintainer's machine without provenance, so their provenance release is 1.0.4. create-exponentialcms was never on npm; its first release is 1.0.1. exponentialcms-datatypes 1.0.4 was tagged with a git source in devDependencies and the train version 1.0.3, so the release gates refused it and it never reached npm; its release with the value types generated from the server's contract is 1.0.5. The generated client repositories (exponentialcms-client-<language>) start at 0.0.1 and count on from there; they are released when the kernel contract changes, not with the train. exponentialcms-client-typescript v0.0.1 was refused by the release gates (README sections, API reference) before anything was published; its first npm release is 0.0.2.",
   "unpublishedTags": {
