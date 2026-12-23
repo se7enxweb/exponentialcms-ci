@@ -28,6 +28,9 @@ for _ in $(seq 1 120); do
 done
 [ "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy ] || { docker logs --tail 80 "$name" >&2; echo "FAIL: the demo site did not start in 10 minutes" >&2; exit 1; }
 docker exec "$name" php bin/php/console exp:ini set graphql.ini/GraphQLSettings/LibraryPath /opt/exp-graphql-lib global >&2 || true
+# The OAuth and OpenID Connect discovery documents name rest.ini [OAuthSettings] Issuer, by default https:// with SiteURL;
+# this site answers on plain http, so a client that checks the issuer against the site refused the document.
+docker exec "$name" php bin/php/console exp:ini set rest.ini/OAuthSettings/Issuer "http://localhost:$port" global >&2 || true
 docker exec "$name" php bin/php/ezcache.php --clear-tag=ini >&2 || true
 # Images built before the kernel's container fix (CGIPassAuth) keep the Authorization header from PHP, so API keys
 # would arrive as anonymous requests: switch it on here (a no-op for a newer image).
